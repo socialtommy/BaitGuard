@@ -1,0 +1,48 @@
+name: Release
+
+# Neue Version veroeffentlichen: VERSION in baitguard.py erhoehen, dann
+#   git tag v1.0.0 && git push --tags
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install -r requirements.txt
+      - name: Tag passt zu VERSION
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Ungueltiger Tag: $env:TAG" }
+          $v = $env:TAG.TrimStart('v')
+          if (-not (Select-String baitguard.py -SimpleMatch "VERSION = `"$v`"")) { throw "VERSION in baitguard.py ist nicht $v" }
+      - run: python baitguard.py --selftest
+      - run: python -m PyInstaller --noconfirm BaitGuard.spec
+      - name: ZIP + Pruefsumme (fuer das Update im Programm)
+        run: |
+          $zip = "BaitGuard-$($env:TAG)-windows.zip"
+          Compress-Archive -Path dist\BaitGuard -DestinationPath $zip
+          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Set-Content "$zip.sha256" -NoNewline
+      - name: Installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$($env:TAG.TrimStart('v')) installer.iss
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            BaitGuard-${{ github.ref_name }}-windows.zip
+            BaitGuard-${{ github.ref_name }}-windows.zip.sha256
+            BaitGuard-Setup-*.exe
+          generate_release_notes: true
