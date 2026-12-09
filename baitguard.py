@@ -1215,8 +1215,8 @@ EN = [  # event texts for the English UI (longer parts first)
      "the folder of your own bait no longer exists - bait removed from the list"),
     ("Am Originalort liegt schon eine Datei", "a file already exists at the original location"),
     ("Update-Datei nicht gefunden:", "Update file not found:"), ("Einstellungen nicht gespeichert: ", "Settings not saved: "),
-    ("Pruefsumme stimmt nicht - Update abgebrochen", "checksum mismatch - update cancelled"),
-    ("unsicherer Pfad im ZIP: ", "unsafe path in ZIP: "), ("BaitGuard.exe fehlt im Update", "BaitGuard.exe missing in update"),
+    ("Checksum mismatch - update cancelled", "checksum mismatch - update cancelled"),
+    ("unsicherer Pfad im ZIP: ", "unsafe path in ZIP: "), ("BaitGuard.exe missing in the update", "BaitGuard.exe missing in update"),
     ("nicht gefunden", "not found"),
     ("nachgemeldet (BaitGuard lief nicht)", "reported late (BaitGuard was not running)"),
     ("nur gewarnt (verifizierte App)", "warned only (verified app)"), ("nur gewarnt (Systemprozess)", "warned only (system process)"),
@@ -1576,7 +1576,7 @@ def install_update(zip_url, sha_url):
     with urllib.request.urlopen(sha_url, timeout=15) as r:
         want = r.read().decode().split()[0].lower()
     if file_sha256(z) != want:
-        raise ValueError("Pruefsumme stimmt nicht - Update abgebrochen")
+        raise ValueError("Checksum mismatch - update cancelled")
     with zipfile.ZipFile(z) as f:
         for name in f.namelist():  # no paths outside the update folder (../)
             if name.startswith(("/", "\\")) or ".." in name.replace("\\", "/").split("/"):
@@ -1584,7 +1584,7 @@ def install_update(zip_url, sha_url):
         f.extractall(work)
     new = os.path.join(work, "BaitGuard")
     if not os.path.isfile(os.path.join(new, "BaitGuard.exe")):
-        raise ValueError("BaitGuard.exe fehlt im Update")
+        raise ValueError("BaitGuard.exe missing in the update")
     # The new version replaces itself (own window, no CMD). It runs from the admin-protected
     # update folder and inherits admin rights; run_updater() checks the folder once more.
     exe = os.path.join(new, "BaitGuard.exe")
@@ -2869,6 +2869,51 @@ def cur_lang():
     return SETTINGS["language"] if SETTINGS["language"] != "auto" else ui_lang()
 
 
+# message boxes outside the dashboard: (update in wrong place, baits failed, start from Explorer)
+MSG_KEYS = ("update_place", "baits_failed", "start_explorer")
+MSG_TEXT = {lang: dict(zip(MSG_KEYS, texts, strict=True)) for lang, texts in {
+    "de": ("Update abgebrochen: BaitGuard.exe liegt nicht an einem erlaubten Ort.",
+           "Köder konnten nicht ausgelegt werden:",
+           "BaitGuard bitte per Doppelklick im Explorer starten, nicht aus einer anderen App heraus."),
+    "en": ("Update cancelled: BaitGuard.exe is not in an allowed location.",
+           "Baits could not be planted:",
+           "Please start BaitGuard with a double-click in Explorer, not from another app."),
+    "es": ("Actualización cancelada: BaitGuard.exe no está en una ubicación permitida.",
+           "No se pudieron colocar los cebos:",
+           "Inicia BaitGuard con doble clic en el Explorador, no desde otra aplicación."),
+    "fr": ("Mise à jour annulée : BaitGuard.exe n'est pas à un emplacement autorisé.",
+           "Les appâts n'ont pas pu être placés :",
+           "Lancez BaitGuard par un double-clic dans l'Explorateur, pas depuis une autre application."),
+    "it": ("Aggiornamento annullato: BaitGuard.exe non si trova in una posizione consentita.",
+           "Impossibile posizionare le esche:",
+           "Avvia BaitGuard con un doppio clic in Esplora file, non da un'altra app."),
+    "nl": ("Update geannuleerd: BaitGuard.exe staat niet op een toegestane locatie.",
+           "Lokbestanden konden niet worden geplaatst:",
+           "Start BaitGuard met een dubbelklik in Verkenner, niet vanuit een andere app."),
+    "pt": ("Atualização cancelada: BaitGuard.exe não está em um local permitido.",
+           "Não foi possível colocar as iscas:",
+           "Inicie o BaitGuard com um clique duplo no Explorador, não a partir de outro aplicativo."),
+    "pl": ("Aktualizacja przerwana: BaitGuard.exe nie znajduje się w dozwolonym miejscu.",
+           "Nie udało się rozmieścić przynęt:",
+           "Uruchom BaitGuard dwuklikiem w Eksploratorze, nie z innej aplikacji."),
+    "tr": ("Güncelleme iptal edildi: BaitGuard.exe izin verilen bir konumda değil.",
+           "Yemler yerleştirilemedi:",
+           "BaitGuard'ı başka bir uygulamadan değil, Dosya Gezgini'nde çift tıklayarak başlatın."),
+    "ru": ("Обновление отменено: BaitGuard.exe находится в недопустимом месте.",
+           "Не удалось разместить приманки:",
+           "Запустите BaitGuard двойным щелчком в Проводнике, а не из другого приложения."),
+}.items()}
+
+
+def say(key):
+    """Message box text in the UI language (English if the language is unknown)."""
+    try:
+        lang = cur_lang()
+    except Exception:  # settings not loaded yet
+        lang = ui_lang()
+    return MSG_TEXT.get(lang, MSG_TEXT["en"])[key]
+
+
 WEEKLY_HITS = ("EINGEFROREN", "BEENDET", "MANIPULATION", "nur gewarnt", "nachgemeldet", "Explorer neu gestartet")
 
 
@@ -2923,7 +2968,7 @@ def taskbar_button(win, on):
     ole.CLSIDFromString("{56FDF344-FD6D-11d0-958A-006097C9A090}", clsid)  # CLSID_TaskbarList
     ole.CLSIDFromString("{56FDF342-FD6D-11d0-958A-006097C9A090}", iid)  # IID_ITaskbarList
     if ole.CoCreateInstance(clsid, None, 1, iid, ctypes.byref(obj)) != 0:
-        raise OSError("TaskbarList nicht verfuegbar")
+        raise OSError("TaskbarList not available")
     vt = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
     call = lambda i, *a: ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *[ctypes.c_void_p] * len(a))(vt[i])(obj, *a)
     try:
@@ -3165,7 +3210,7 @@ def run_updater():
     src = os.path.dirname(os.path.abspath(sys.executable))
     mode = updater_mode(src)
     if not mode:
-        msgbox("Update abgebrochen: BaitGuard.exe liegt nicht an einem erlaubten Ort.")
+        msgbox(say("update_place"))
         return
     repo = os.path.join(os.environ.get("USERPROFILE", ""), "BaitGuard")
     load_settings()
@@ -3399,7 +3444,7 @@ def run_gui():
         set_audit(True)  # set fully once at startup (also "Handle Manipulation")
         state, problems = install_baits()
     except Exception as e:
-        msgbox(f"Koeder konnten nicht ausgelegt werden:\n{e}")
+        msgbox(f"{say('baits_failed')}\n{e}")
         return
     watcher.update(state)
     for problem in problems:
@@ -3750,7 +3795,12 @@ def run_gui():
 
         def open_log(self):
             if os.path.exists(LOG):  # fixed editor: the .log association lives in HKCU, any program could redirect it
-                subprocess.Popen([sysexe("notepad.exe"), LOG])
+                # the log is stored in German; show a copy in the UI language
+                view = os.path.join(APP_DIR, "events-view.log")
+                with open(LOG, encoding="utf-8", errors="replace") as src, open(view, "w", encoding="utf-8") as dst:
+                    lang = cur_lang()
+                    dst.writelines(translate(line, lang) for line in src)
+                subprocess.Popen([sysexe("notepad.exe"), view])
 
         def reset_alarm(self):
             set_alarm(False)
@@ -4088,6 +4138,7 @@ def selftest():
     load_settings({"language": "xx"})
     assert SETTINGS["language"] == "auto"  # unknown -> automatic
     assert set(TRAY_TEXT) == set(LANGS[1:]) == set(EVENT_TEXT) | {"de", "en"} == set(WIN_LANG.values())
+    assert set(MSG_TEXT) == set(WIN_LANG.values()) and all(len(v) == len(MSG_KEYS) for v in MSG_TEXT.values())
     assert all(len(t) == 8 for t in TRAY_TEXT.values())
     _en_keys = [d for d, _ in EN]
     for _lang, _tab in EVENT_TEXT.items():
@@ -4263,7 +4314,7 @@ def selftest():
     threading.Thread(target=frozen_watch, args=(w,), daemon=True).start()
     pp.resume()  # "malware helper" thaws
     time.sleep(2.5)
-    assert not pp.is_running() and not kid.is_running(), "aufgetauter Prozess nicht beendet"
+    assert not pp.is_running() and not kid.is_running(), "thawed process not ended"
     assert "aufgetaut" in w.q.get_nowait()["what"]
     head = ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><EventID>4663</EventID>'
             '<TimeCreated SystemTime="2026-12-01T21:58:16.1234567Z"/></System><EventData>')
@@ -4302,7 +4353,7 @@ def selftest():
     os.link(b, link)
     w = Watcher(queue.Queue())
     w.update([{"path": a, "root": None, "ids": [list(fid)]}])
-    assert w.is_bait(a) and w.is_bait(b) and w.is_bait(link), "verschoben/Hardlink nicht erkannt"
+    assert w.is_bait(a) and w.is_bait(b) and w.is_bait(link), "moved/hard link not detected"
     other = os.path.join(d, "other.dat")
     with open(other, "wb") as f:
         f.write(b"x" * 100)
@@ -4603,7 +4654,7 @@ def selftest():
     assert updater_mode(os.path.join(APP_DIR, "update", "BaitGuard", "..", "..")) is None  # path tricks do not count
     assert updater_mode(os.path.join(os.environ["USERPROFILE"], "BaitGuard", "dist_new", "BaitGuard")) == "local"
     assert set(UPDATER_TEXT) == set(LANGS) - {"auto"} == set(UPDATER_BTN) and all(len(v) == 5 for v in UPDATER_BTN.values()) and all(len(v) == 8 for v in UPDATER_TEXT.values())
-    print("Selbsttest OK")
+    print("Selftest OK")
 
 
 if __name__ == "__main__":
@@ -4634,8 +4685,7 @@ if __name__ == "__main__":
         r = subprocess.run([sysexe("schtasks.exe"), "/run", "/tn", "BaitGuard"], capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
         if r.returncode != 0:
-            ctypes.windll.user32.MessageBoxW(None, "BaitGuard bitte per Doppelklick im Explorer starten, "
-                                                   "nicht aus einer anderen App heraus.", "BaitGuard", 0x30)
+            ctypes.windll.user32.MessageBoxW(None, say("start_explorer"), "BaitGuard", 0x30)
         elif "--show" in sys.argv:  # otherwise the "show window" request would get lost on the detour via the task
             signal_show()
     else:

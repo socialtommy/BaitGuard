@@ -42,7 +42,7 @@ for l in LANGS:
         bad(f"{l}: EVENT_TEXT unvollstaendig")
     for name, tab, n in (("TRAY_TEXT", bg.TRAY_TEXT, 8), ("UPDATER_TEXT", bg.UPDATER_TEXT, 8), ("UPDATER_BTN", bg.UPDATER_BTN, 5)):
         if l not in tab:
-            bad(f"{l}: {name} fehlt")
+            bad(f"{l}: {name} missing")
         elif len(tab[l]) != n or not all(isinstance(x, str) and x.strip() for x in tab[l]):
             bad(f"{l}: {name} hat leere oder falsch viele Eintraege")
     # Event texts: really translated? (not German, not empty)
@@ -52,14 +52,14 @@ for l in LANGS:
             if not t.strip():
                 bad(f"{l}: Ereignistext leer: {key!r}")
             elif l != "en" and t == key and not same_word(key):
-                bad(f"{l}: Ereignistext nicht uebersetzt: {key!r}")
+                bad(f"{l}: event text not translated: {key!r}")
             elif l != "en" and t == bg.translate(key, "en") and not same_word(t):
                 bad(f"{l}: Ereignistext nur englisch: {key!r}")
 for tab, name in ((bg.TRAY_TEXT, "TRAY_TEXT"), (bg.UPDATER_TEXT, "UPDATER_TEXT"), (bg.UPDATER_BTN, "UPDATER_BTN")):
     for l in OTHER:
         for i, (own, en) in enumerate(zip(tab[l], tab["en"])):
             if own == en and not same_word(own) and (l, i) not in TRAY_COGNATES:
-                bad(f"{l}: {name}[{i}] ist englisch: {own!r}")
+                bad(f"{l}: {name}[{i}] is English: {own!r}")
 
 # ---------------------------------------------------------------- 2. UI texts (dashboard.html)
 html = open(os.path.join(ROOT, "ui", "dashboard.html"), encoding="utf-8").read()
@@ -135,7 +135,7 @@ def leak_check(lang, where, texts, T):
         if lang != "en":
             for k, v in T["en"].items():
                 if isinstance(v, str) and len(v) >= 8 and v in t and v not in own and not same_word(v) and T[lang].get(k) is None:
-                    bad(f"{lang}/{where}: englischer Ersatztext sichtbar (Uebersetzung fehlt fuer {k}): {t[:60]!r}")
+                    bad(f"{lang}/{where}: English fallback visible (translation missing for {k}): {t[:60]!r}")
                     break
 
 
@@ -149,7 +149,7 @@ with sync_playwright() as p:
 
     # Keys: every language has everything English has; nothing extra
     if sorted(T) != sorted(LANGS):
-        bad(f"Sprachen im HTML {sorted(T)} != {sorted(LANGS)}")
+        bad(f"Languages in HTML {sorted(T)} != {sorted(LANGS)}")
     en_keys = set(T["en"])
     for l in LANGS:
         ok_same = COGNATES["*"] | COGNATES.get(l, set())
@@ -226,7 +226,7 @@ with sync_playwright() as p:
         for c in cut_off(a):
             bad(f"{lang}/Meldung: abgeschnitten: {c!r}")
         if a.evaluate("document.documentElement.scrollHeight > innerHeight + 1 && document.documentElement.scrollWidth > innerWidth + 1"):
-            bad(f"{lang}/Meldung: Fenster zu klein")
+            bad(f"{lang}/alert: window too small")
         if aerr:
             bad(f"{lang}/Meldung: JavaScript-Fehler {aerr[:3]}")
         a.close()
@@ -244,15 +244,15 @@ with sync_playwright() as p:
         shown = " | ".join(visible_text(u))
         for need in (t[0], t[1], t[2], bt[1], bt[2], bt[3]):
             if need not in shown:
-                bad(f"{lang}/Update-Fenster: fehlt {need!r}")
+                bad(f"{lang}/update window: missing {need!r}")
         if u.evaluate("document.documentElement.scrollHeight > innerHeight + 1 || [...document.querySelectorAll('button,.s span,h1,#msg')].some(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1)"):
-            bad(f"{lang}/Update-Fenster: Text abgeschnitten")
+            bad(f"{lang}/update window: text cut off")
         u.evaluate("d => fin(false, d)", t[6] + ": robocopy")
         u.wait_for_timeout(200)
         if t[7] not in " | ".join(visible_text(u)):
-            bad(f"{lang}/Update-Fenster: Schliessen-Knopf fehlt")
+            bad(f"{lang}/update window: close button missing")
         if uerr:
-            bad(f"{lang}/Update-Fenster: JavaScript-Fehler {uerr[:3]}")
+            bad(f"{lang}/update window: JavaScript error {uerr[:3]}")
         u.close()
         print(f"{lang}: geprueft")
     b.close()
@@ -262,4 +262,4 @@ if problems:
     for x in problems:
         print(" -", x)
     sys.exit(1)
-print(f"\nSPRACHTEST OK: {len(LANGS)} Sprachen ({', '.join(LANGS)}), alle Fenster")
+print(f"\nLANGUAGE TEST OK: {len(LANGS)} languages ({', '.join(LANGS)}), all windows")
