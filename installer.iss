@@ -26,20 +26,11 @@ UninstallDisplayIcon={app}\BaitGuard.exe
 SetupIconFile=assets\baitguard.ico
 LicenseFile=LICENSE
 CloseApplications=no
-ShowLanguageDialog=auto
+ShowLanguageDialog=no
 
 [Languages]
-; gleiche 10 Sprachen wie das Programm; Setup waehlt automatisch die Windows-Sprache
+; Setup immer Englisch (eindeutige Texte, keine Uebersetzungsfehler); die App selbst folgt der Windows-Sprache
 Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "de"; MessagesFile: "compiler:Languages\German.isl"
-Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
-Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
-Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
-Name: "nl"; MessagesFile: "compiler:Languages\Dutch.isl"
-Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
-Name: "pl"; MessagesFile: "compiler:Languages\Polish.isl"
-Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
-Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
 Source: "dist\BaitGuard\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -60,9 +51,7 @@ Root: HKLM; Subkey: "Software\BaitGuard"; ValueType: string; ValueName: "Install
 
 [CustomMessages]
 SysmonTask=Download and install Microsoft Sysmon (recommended, extends protection; accepts the Sysinternals license)
-de.SysmonTask=Microsoft Sysmon herunterladen und installieren (empfohlen, erweitert den Schutz; stimmt der Sysinternals-Lizenz zu)
 BadDir=Please choose a folder named "BaitGuard" on a local drive (for example D:\Programs\BaitGuard).%nBaitGuard runs with administrator rights, so its folder is locked down and removed on uninstall.
-de.BadDir=Bitte einen Ordner namens "BaitGuard" auf einem lokalen Laufwerk waehlen (z. B. D:\Programme\BaitGuard).%nBaitGuard laeuft mit Admin-Rechten, daher wird sein Ordner abgesichert und bei der Deinstallation geloescht.
 
 [Icons]
 Name: "{autoprograms}\BaitGuard"; Filename: "{app}\BaitGuard.exe"; Parameters: "--show"
