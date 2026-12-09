@@ -1250,7 +1250,7 @@ async function start() {
   await boot();
   if (window.BG_ALERT || ticking) return;
   ticking = true;
-  const tick = async () => { try { if (!busy && !document.hidden) await refresh(); } catch (e) {} setTimeout(tick, 700); };
+  const tick = async () => { try { if (!busy && !document.hidden && !window.__bgPause) await refresh(); } catch (e) {} setTimeout(tick, 700); };
   setTimeout(tick, 700);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !busy) refresh().catch(() => {}); });
 }
@@ -1280,7 +1280,7 @@ function pulseAt(sec) {  // 2,4 s: Deckkraft 1 -> .35 -> 1
 function animateBackground() {
   const blobs = document.querySelectorAll(".aurora i"), delay = [0, 8, 15];
   const step = () => {
-    if (document.hidden) return;
+    if (document.hidden || window.__bgPause) return;
     const sec = performance.now() / 1000;
     blobs.forEach((b, i) => { const [x, y, k] = driftAt(sec + delay[i]); b.style.transform = `translate(${x}vw, ${y}vh) scale(${k})`; });
     const d = document.querySelector(".pill .dot"); if (d) d.style.opacity = pulseAt(sec);
