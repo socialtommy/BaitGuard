@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>BaitGuard</title>
+<style>
+  :root {
+    --bg: #070910;
+    --glass: rgba(255, 255, 255, 0.055);
+    --glass-strong: rgba(255, 255, 255, 0.09);
+    --edge: rgba(255, 255, 255, 0.14);
+    --edge-hi: rgba(255, 255, 255, 0.32);
+    --text: #eef1f8;
+    --muted: #9aa3b8;
+    --green: #3ddc84;
+    --red: #ff4d5e;
+    --amber: #ffb020;
+    --blue: #5b8cff;
+    --radius: 22px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    overflow: hidden;
+    user-select: none;
+  }
+  /* farbige, langsam treibende Flaechen hinter dem Glas */
+  .aurora { position: fixed; inset: -20%; z-index: 0; pointer-events: none; filter: blur(70px) saturate(140%); opacity: .75; }
+  .aurora i { position: absolute; border-radius: 50%; }  /* Bewegung: siehe animateBackground() */
+  .aurora i:nth-child(1) { width: 46vw; height: 46vw; left: 8%;  top: 6%;  background: #2b5cff; }
+  .aurora i:nth-child(2) { width: 38vw; height: 38vw; right: 6%; top: 18%; background: #7a3cff; }
+  .aurora i:nth-child(3) { width: 34vw; height: 34vw; left: 30%; bottom: 0; background: #00c2a8; }
+  body.alarm .aurora i:nth-child(1) { background: #ff3b5c; }
+  body.alarm .aurora i:nth-child(3) { background: #ff8a3c; }
+  @keyframes drift {  /* nur noch Doku der Bahn, die animateBackground() nachrechnet */
+    0%   { transform: translate(0, 0) scale(1); }
+    50%  { transform: translate(6vw, -4vh) scale(1.12); }
+    100% { transform: translate(-5vw, 5vh) scale(.94); }
+  }
+  .grain { position: fixed; inset: 0; z-index: 1; pointer-events: none; opacity: .05;
+    background-image: radial-gradient(rgba(255,255,255,.8) 1px, transparent 1px); background-size: 3px 3px; }
+
+  .app { position: relative; z-index: 2; height: calc(100% - 38px); display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }
+
+  /* Glas: Unschaerfe + feine Lichtkante oben + weicher Schatten */
+  /* Glas-Dialog statt Windows-Meldung (confirm/alert) */
+  .modal-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    background: rgba(5,7,14,.45); backdrop-filter: blur(6px); animation: fade .15s ease-out; }
+  .modal { width: min(440px, calc(100vw - 40px)); padding: 22px 22px 16px; border-radius: 22px; animation: pop .18s ease-out; }
+  .modal p { margin: 0 0 18px; font-size: 14px; line-height: 1.5; white-space: pre-line; }
+  .modal-bar { display: flex; justify-content: flex-end; gap: 8px; }
+  .modal.busy { display: flex; align-items: center; gap: 14px; width: auto; max-width: min(440px, calc(100vw - 40px)); }
+  .modal.busy p { margin: 0; }
+  .spin { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 3px solid rgba(255,255,255,.18);
+    border-top-color: var(--green); animation: rot .8s linear infinite; }
+  @keyframes rot { to { transform: rotate(360deg); } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.96) translateY(6px); } }
+  @media (prefers-reduced-motion: reduce) { .modal-back, .modal { animation: none; } }
+  .glass {
+    position: relative;
+    background: linear-gradient(160deg, var(--glass-strong), var(--glass) 55%);
+    backdrop-filter: blur(28px) saturate(170%);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    box-shadow: inset 0 1px 0 var(--edge-hi), inset 0 -1px 0 rgba(255,255,255,.04), 0 18px 50px rgba(0,0,0,.35);
+  }
+  .glass::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: radial-gradient(120% 60% at 15% 0%, rgba(255,255,255,.16), transparent 55%);
+  }
+
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 18px; z-index: 30; }
+  .logo { width: 42px; height: 42px; flex: none; }
+  .title { font-family: "Segoe UI Variable Display", "Segoe UI Semibold", sans-serif; font-size: 22px; font-weight: 600; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+  .spacer { flex: 1; }
+  .langs { margin-right: 10px; background: rgba(255,255,255,.08); color: inherit; border: 1px solid rgba(255,255,255,.16);
+           border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer; outline: none; }
+  .langs:hover, .langs:focus-visible { background: rgba(255,255,255,.14); }
+  .langs option { background: #141826; color: #e8ecf4; }
+  .dd { position: relative; margin-right: 10px; z-index: 20; }
+  .dd .langs { margin: 0; padding-right: 30px; }
+  .dd .langs::after { content: "\E70D"; font: 9px "Segoe Fluent Icons", "Segoe MDL2 Assets"; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
+  .ddmenu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 210px; padding: 6px; border-radius: 16px; display: none; flex-direction: column; gap: 2px;
+            background: linear-gradient(160deg, rgba(52,62,128,.96), rgba(16,18,36,.97) 60%); backdrop-filter: blur(28px) saturate(170%);
+            border: 1px solid rgba(255,255,255,.2); box-shadow: 0 16px 48px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.25); }
+  .ddmenu.open { display: flex; }
+  .ddmenu .opt { all: unset; box-sizing: border-box; padding: 7px 12px; border-radius: 10px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+  .ddmenu .opt:hover, .ddmenu .opt:focus-visible { background: rgba(255,255,255,.14); }
+  .ddmenu .opt.on { background: linear-gradient(90deg, rgba(91,140,255,.45), rgba(122,60,255,.35)); font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: rgba(61,220,132,.14); border: 1px solid rgba(61,220,132,.38); color: var(--green); }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+  body.alarm .pill { background: rgba(255,77,94,.16); border-color: rgba(255,77,94,.45); color: var(--red); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .stat { padding: 14px 18px; }
+  .qi { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 6px; border-radius: 50%; position: relative;
+          border: 1px solid rgba(255,255,255,.4); font: 700 10px/1 "Segoe UI", sans-serif; color: var(--muted); cursor: help;
+          text-transform: none; letter-spacing: 0; vertical-align: 1px; }
+  .qi:hover, .qi:focus { color: var(--text); border-color: #fff; outline: none; }
+  .qi .tip { display: none; position: absolute; left: -10px; top: calc(100% + 8px); width: 260px; padding: 10px 12px; border-radius: 12px; z-index: 60;
+               background: linear-gradient(160deg, rgba(52,62,128,.97), rgba(16,18,36,.98)); border: 1px solid rgba(255,255,255,.22);
+               box-shadow: 0 14px 40px rgba(0,0,0,.55); font: 400 12px/1.45 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+               color: var(--text); text-align: left; white-space: normal; }
+  .qi:hover .tip, .qi:focus .tip { display: block; }
+  .stats { position: relative; z-index: 5; }  /* Hinweise ragen ueber die Tabelle darunter */
+  .stats > :last-child .qi .tip { left: auto; right: -10px; }
+  .stat .k { color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; }
+  .stat .v { font-size: 26px; font-weight: 600; margin-top: 4px; }
+  .stat .d { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .ok { color: var(--green); } .off { color: var(--muted); } .bad { color: var(--red); }
+
+  main { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 8px 10px; }
+  .tabs { display: flex; gap: 4px; padding: 6px; margin: 4px 6px 8px; align-self: flex-start;
+    background: rgba(0,0,0,.22); border: 1px solid rgba(255,255,255,.08); border-radius: 999px; }
+  .tab { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
+    padding: 7px 16px; border-radius: 999px; cursor: pointer; transition: all .2s; }
+  .tab:hover { color: var(--text); }
+  .tab.on { color: var(--text); background: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.3); }
+  .view { display: none; flex: 1; min-height: 0; overflow: auto; padding: 0 10px; }
+  .view.on { display: block; }
+  .view::-webkit-scrollbar { width: 10px; }
+  .view::-webkit-scrollbar-thumb { background: rgba(255,255,255,.14); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+
+  table { width: 100%; border-collapse: separate; border-spacing: 0 6px; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; padding: 0 10px 2px; position: sticky; top: 0; }
+  td { padding: 9px 10px; background: rgba(255,255,255,.035); border-top: 1px solid rgba(255,255,255,.05); border-bottom: 1px solid rgba(255,255,255,.03); max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.tools { max-width: none; overflow: visible; width: 1%; }
+  td:first-child { border-radius: 12px 0 0 12px; border-left: 1px solid rgba(255,255,255,.05); }
+  td:last-child { border-radius: 0 12px 12px 0; border-right: 1px solid rgba(255,255,255,.05); }
+  tr.frozen td { background: rgba(255,77,94,.10); }
+  tr.frozen td.act { color: var(--red); font-weight: 600; }
+  tr.info td { color: var(--muted); }
+  .mini { display: inline-flex; gap: 6px; }
+  .empty { color: var(--muted); text-align: center; padding: 50px 0; font-size: 14px; }
+  .row .path { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; flex: 1; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .mini { flex: none; margin-left: auto; align-items: center; }
+  .newbait { gap: 8px; }
+  .fname { flex: 1; min-width: 0; background: rgba(255,255,255,.08); color: inherit; border: 1px solid rgba(255,255,255,.16);
+    border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 12.5px; outline: none; }
+  .fname:focus-visible { border-color: rgba(255,255,255,.4); }
+
+  button.btn { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); cursor: pointer;
+    padding: 8px 15px; border-radius: 999px; border: 1px solid var(--edge);
+    background: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.05));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 4px 14px rgba(0,0,0,.25);
+    transition: transform .12s, background .2s, box-shadow .2s; }
+  button.btn:hover { background: linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,.08)); box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 6px 20px rgba(0,0,0,.3); }
+  button.btn:active { transform: scale(.97); }
+  button.btn.sm { padding: 4px 11px; font-size: 12px; }
+  button.btn.green { background: linear-gradient(180deg, rgba(61,220,132,.55), rgba(61,220,132,.28)); border-color: rgba(61,220,132,.6); }
+  button.btn.red { background: linear-gradient(180deg, rgba(255,77,94,.6), rgba(255,77,94,.3)); border-color: rgba(255,77,94,.65); }
+  button.btn.ghost { background: transparent; box-shadow: none; color: var(--muted); }
+  button.btn.ghost:hover { color: var(--red); border-color: rgba(255,77,94,.5); }
+
+  footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; align-items: center; }
+
+  /* Einstellungen */
+  .set h3 { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .9px; text-transform: uppercase; margin: 16px 0 8px; }
+  .set h3:first-child { margin-top: 4px; }
+  .seg { display: inline-flex; padding: 4px; gap: 4px; background: rgba(0,0,0,.25); border: 1px solid rgba(255,255,255,.08); border-radius: 999px; }
+  .seg button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+  .seg button.on { color: var(--text); background: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.3); }
+  .seg button.on.warn { background: rgba(255,176,32,.25); }
+  .seg button:hover:not(.on) { color: var(--text); }
+  .seg button:focus-visible { outline: 2px solid rgba(91,140,255,.85); }
+  .row { display: flex; align-items: center; gap: 14px; padding: 9px 12px; margin-bottom: 6px; border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.05); cursor: pointer; }
+  .row span { flex: 1; font-size: 13.5px; }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.18); transition: background .25s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.4); transition: transform .25s cubic-bezier(.3,1.4,.5,1); }
+  .switch.on { background: rgba(61,220,132,.75); border-color: rgba(61,220,132,.9); }
+  .switch.on::after { transform: translateX(18px); }
+  .hint { color: var(--muted); font-size: 12px; margin: 4px 2px 0; }
+  .save-bar { display: flex; gap: 8px; align-items: center; margin: 16px 0 6px; }
+  .saved { color: var(--green); font-size: 13px; opacity: 0; transition: opacity .3s; }
+  .saved.show { opacity: 1; }
+
+  /* eigene Titelleiste: liegt ueber dem Farbverlauf, damit das Fenster wie aus einem Guss aussieht */
+  .titlebar { position: relative; z-index: 3; height: 38px; display: flex; align-items: center; gap: 8px; padding-left: 14px;
+    background: rgba(255,255,255,.04); border-bottom: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(18px); }
+  .titlebar .tb-title { font-size: 12.5px; font-weight: 600; color: var(--muted); flex: 1; }
+  .titlebar button { all: unset; width: 46px; height: 38px; display: grid; place-items: center; cursor: default;
+    font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets"; color: var(--text); }
+  .titlebar button:hover { background: rgba(255,255,255,.1); }
+  .titlebar button.x:hover { background: #e5384c; }
+  .titlebar.small #tb-min, .titlebar.small #tb-max { display: none; }
+
+  /* Meldungs-Fenster */
+  .alert { position: relative; z-index: 2; height: auto; display: flex; flex-direction: column; padding: 18px; gap: 14px; }
+  .alert .card { flex: none; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .badge { align-self: flex-start; font-family: "Segoe UI Black", "Segoe UI", sans-serif; font-weight: 900; font-size: 15px; letter-spacing: 1.5px;
+    padding: 5px 14px; border-radius: 999px; color: #fff; box-shadow: 0 0 24px currentColor; }
+  .badge.frozen { background: var(--red); color: var(--red); } .badge.frozen b { color: #fff; }
+  .badge.warn { background: var(--amber); color: var(--amber); } .badge.warn b { color: #1a1300; }
+  .badge.info { background: var(--blue); color: var(--blue); } .badge.info b { color: #fff; }
+  .alert .head { font-size: 16px; font-weight: 600; word-break: break-all; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; }
+  .kv b { color: var(--muted); font-weight: 600; }
+  .kv span { word-break: break-all; }
+  .alert p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .alert .bar { display: flex; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="aurora"><i></i><i></i><i></i></div>
+<div class="grain"></div>
+<div class="titlebar pywebview-drag-region" id="tb">
+  <svg width="16" height="16" viewBox="0 0 64 64"><path d="M32 4 58 14 54 40 32 60 10 40 6 14Z" fill="#3ddc84"/><path d="M20 32 29 41 45 23" fill="none" stroke="#070910" stroke-width="6"/></svg>
+  <span class="tb-title">BaitGuard</span>
+  <button id="tb-min">&#xE921;</button><button id="tb-max">&#xE922;</button><button id="tb-close" class="x">&#xE8BB;</button>
+</div>
+<div class="app" id="app"></div>
+
+<script>
+"use strict";
+// Alle Texte aus Ereignissen kommen ueber textContent ins Fenster, nie als HTML:
+// Programmnamen/Pfade koennen von Malware stammen.
+const T = {
+  de: {
+    sub: "Köder-Antivirus", active: "Schutz aktiv", alarm: "Zugriff erkannt",
+    baits: "Köder", baitsD: "ausgelegt und gesperrt", sysmon: "Sysmon", on: "aktiv", missing: "fehlt",
+    sysmonOn: "Rohzugriff & Angriffe werden erkannt", sysmonOff: "Rohzugriff wird nicht erkannt",
+    guards: "Schutzfunktionen", guardsD: "eingeschaltet",
+    tipBaits: "Köder sind gefälschte Dateien (z. B. eine Passwort-Liste). Kein normales Programm öffnet sie. Wer sie anfasst, ist verdächtig und wird eingefroren.",
+    tipSysmon: "Sysmon ist ein kostenloses Microsoft-Programm, das genau mitschreibt, was andere Programme tun. Ohne Sysmon erkennt BaitGuard weniger Angriffe (z. B. Ransomware).",
+    tipGuards: "Schutzfunktionen sind einzelne Aufpasser, z. B. für Browser-Passwörter oder die Zwischenablage. Unter Einstellungen kannst du jede einzeln an- oder ausschalten. Standard: alle an.",
+    tipReact: "Was BaitGuard tut, wenn ein Programm einen Köder anfasst. Einfrieren ist am sichersten: Das Programm hält an und du entscheidest.",
+    tipScan: "Microsoft Defender prüft den ganzen PC, aber nur wenn du den PC gerade nicht benutzt.",
+    onlyBaits: "Nur Köder löschen",
+    baitsGone: "Alle Köder gelöscht. BaitGuard schützt weiter mit den anderen Schutzfunktionen. Zurückholen: Tab „Köder“.",
+    addAllowed: "Programm hinzufügen",
+    e_unsigned: "Nur verifizierte (digital signierte) Programme können immer erlaubt werden. Unsignierte Programme werden aus Sicherheitsgründen weiter eingefroren.",
+    tip_guard_stores: "Merkt, wenn ein unbekanntes Programm die echten Passwörter oder Cookies deiner Browser, von Discord, Steam oder Roblox liest. Die Programme selbst dürfen das weiter.",
+    tip_guard_clipboard: "Schadprogramme tauschen eine kopierte Krypto-Adresse oder IBAN heimlich gegen ihre eigene aus, damit dein Geld bei ihnen landet. BaitGuard erkennt den Tausch und friert das Programm ein.",
+    tip_guard_autostart: "Schadprogramme tragen sich oft in den Autostart ein, damit sie nach jedem Neustart wieder laufen, oder ändern die hosts-Datei, um Webseiten umzuleiten. BaitGuard meldet das und lässt Defender die Datei prüfen.",
+    tip_guard_dns: "Datendiebe schicken Gestohlenes gern über Telegram, Discord-Webhooks oder Upload-Seiten weg. BaitGuard merkt, wenn ein unbekanntes Programm solche Adressen aufruft. Braucht Sysmon.",
+    tip_guard_powershell: "PowerShell ist ein Windows-Werkzeug, mit dem Angreifer ohne eigene Datei Passwörter auslesen und verschicken können. BaitGuard stoppt Skripte, die beides gleichzeitig tun.",
+    tip_guard_ransom: "Erpresser-Software verschlüsselt deine Dokumente und verlangt Lösegeld. Löscht oder verändert ein unbekanntes Programm viele Dokumente in wenigen Sekunden, friert BaitGuard es ein. Braucht Sysmon.",
+    tip_quarantine: "Ein beendetes Schadprogramm wird in einen gesperrten Ordner verschoben, damit es nicht wieder starten kann. Ein Klick holt es zurück. Windows und Program Files werden nie verschoben.",
+    tip_block_internet: "Eingefrorene Programme bekommen zusätzlich kein Internet mehr (Windows-Firewall). So kann nichts Gestohlenes hinausgeschickt werden, auch wenn sie jemand wieder auftaut.",
+    tAccess: "Zugriffe", tBaits: "Köder", tSettings: "Einstellungen",
+    cTime: "Zeit", cProg: "Programm", cPid: "PID", cObj: "Ziel", cWhat: "Was", cAct: "Aktion", cReact: "Reaktion",
+    none: "Noch keine Zugriffe – alles ruhig.",
+    resume: "Fortsetzen", kill: "Beenden", test: "Test starten", scan: "PC scannen", log: "Protokoll",
+    reset: "Alarm zurücksetzen", unblock: "Internet-Sperren aufheben", update: "Aktualisieren", remove: "Köder entfernen",
+    confirmRemove: "Alle Köder löschen und BaitGuard beenden?", confirmUpdate: "BaitGuard jetzt aktualisieren?\nDas Programm startet dabei kurz neu.",
+    sReact: "Wenn ein Programm einen Köder oder BaitGuard angreift",
+    freeze: "Einfrieren (empfohlen)", killR: "Sofort beenden", warn: "Nur warnen (unsicher)",
+    freezeH: "Das Programm wird angehalten, du entscheidest danach.", killH: "Das Programm wird ohne Rückfrage beendet.", warnH: "Nichts wird angehalten – nur eine Meldung.",
+    block_internet: "Eingefrorenes Programm zusätzlich vom Internet trennen",
+    sGuards: "Schutzfunktionen",
+    guard_stores: "Echte Passwort-/Cookie-Speicher (Browser, Discord, Steam, Roblox …)",
+    guard_clipboard: "Zwischenablage (kopierte Krypto-Adresse/IBAN wird ausgetauscht)",
+    guard_autostart: "Neue Autostart-Einträge und hosts-Datei",
+    guard_dns: "Verbindungen zu Telegram/Discord-Upload & Co. (braucht Sysmon)",
+    guard_powershell: "PowerShell-Skripte, die Passwörter stehlen",
+    sScan: "Defender-Vollscan im Leerlauf", full_scan: "Automatisch, wenn der PC 15 Min. unbenutzt ist (nie beim Spielen)",
+    every: "Alle", days: "Tage",
+    sReport: "Bericht & Protokoll", weekly_report: "Wöchentlicher Kurzbericht (Benachrichtigung unten rechts)",
+    log_info: "Harmlose Infos mitschreiben (z. B. „Discord liest Discord (erlaubt)“)",
+    save: "Speichern", saved: "Gespeichert ✓",
+    fFrozen: "EINGEFROREN", fWarn: "WARNUNG", fInfo: "INFO",
+    target: "Ziel", path: "Pfad", action: "Aktion", rtime: "Reaktionszeit",
+    adviceProc: "Kein normales Programm fasst diese Datei an. Wenn du es nicht selbst warst, beende das Programm und scanne den PC.",
+    adviceAlarm: "Wenn du das nicht selbst warst: Button „PC scannen“ im Hauptfenster.",
+    killBtn: "Programm beenden", resumeBtn: "Das war ich – fortsetzen", ok: "OK", unknown: "Unbekannt",
+    allow: "Immer erlauben", allowedNow: "erlaubt ✓", sAllowed: "Immer erlaubte Programme", noneAllowed: "Noch keine. Bei Warnungen zu verifizierten Apps erscheint „Immer erlauben“.",
+    tQuar: "Quarantäne", noQuar: "Leer – nichts weggesperrt.", restore: "Wiederherstellen", del: "Endgültig löschen",
+    confirmRestore: "Datei wirklich zurücklegen? Sie war in einem Programm, das einen Köder angefasst hat.",
+    confirmDel: "Datei endgültig löschen? Das lässt sich nicht rückgängig machen.",
+    quarantine: "Beendete Programme in Quarantäne verschieben (nie Windows/Program Files)",
+    guard_ransom: "Ransomware-Verhalten: viele Dokumente in Sekunden verändert/gelöscht (braucht Sysmon)",
+    updateTo: "Update auf ", version: "Version ",
+    unallow: "Entfernen", allowHint: "Gilt nur für genau diese Datei. Nach einem Update des Programms kommt die Warnung einmal wieder.",
+    newBait: "Neuer Köder", create: "Ordner wählen und anlegen", fileName: "Dateiname", move: "Verschieben", delBait: "Löschen",
+    fixed: "fester Ort", fixedTip: "Liegt dort, wo Datendiebe nach Wallets und Browser-Passwörtern suchen – nur löschen möglich.",
+    confirmBaitDel: "Köder löschen? An dieser Stelle schützt er dann nicht mehr.",
+    baitHint: "Gute Orte: Desktop, Dokumente, Downloads. Nicht in OneDrive (Synchronisieren löst Alarm aus). Endungen: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Gelöschte Standard-Köder zurückholen",
+    k_passwords: "Passwort-Liste", k_codes: "2FA-Backup-Codes", k_seed: "Wallet-Seed", k_bank: "Kontoauszug", k_keepass: "KeePass-Datenbank", k_wallet: "Bitcoin-Wallet",
+    e_name: "Dateiname nicht erlaubt. Erlaubt sind z. B. .txt, .csv, .kdbx, .dat, .json, .key – keine Bilder, PDFs oder Office-Dateien.",
+    e_folder: "Nur Ordner in deinem Benutzerordner (z. B. Desktop, Dokumente), nicht OneDrive.",
+    e_exists: "Dort gibt es schon eine Datei mit diesem Namen. BaitGuard überschreibt nie echte Dateien.",
+    e_limit: "Höchstens 30 eigene Köder.", e_link: "Der Ordner ist eine Verknüpfung (Junction) – dort legt BaitGuard nichts an.",
+    e_gone: "Diesen Köder gibt es nicht mehr.", e_fixed: "Dieser Köder bleibt an seinem Ort.", e_error: "Hat nicht geklappt – Details im Protokoll.", cancel: "Abbrechen", updating: "Update läuft – BaitGuard startet gleich neu …", updDenied: "Update abgebrochen – die Windows-Abfrage wurde abgelehnt. BaitGuard läuft unverändert weiter."
+  },
+  en: {
+    sub: "Bait-file antivirus", active: "Protection active", alarm: "Access detected",
+    baits: "Baits", baitsD: "planted and locked", sysmon: "Sysmon", on: "active", missing: "missing",
+    sysmonOn: "Raw disk access & attacks detected", sysmonOff: "Raw disk access not detected",
+    guards: "Protections", guardsD: "enabled",
+    tipBaits: "Baits are fake files (e.g. a password list). No normal program opens them. Anything that touches one is suspicious and gets frozen.",
+    tipSysmon: "Sysmon is a free Microsoft tool that records exactly what programs do. Without it BaitGuard detects fewer attacks (e.g. ransomware).",
+    tipGuards: "Protections are individual watchers, e.g. for browser passwords or the clipboard. You can switch each one on or off under Settings. Default: all on.",
+    tipReact: "What BaitGuard does when a program touches a bait. Freeze is safest: the program stops and you decide.",
+    tipScan: "Microsoft Defender checks the whole PC, but only while you are not using it.",
+    onlyBaits: "Delete baits only",
+    baitsGone: "All baits deleted. BaitGuard keeps protecting you with the other protections. Bring them back in the “Baits” tab.",
+    addAllowed: "Add program",
+    e_unsigned: "Only verified (digitally signed) programs can be always allowed. Unsigned programs keep getting frozen for safety.",
+    tip_guard_stores: "Notices when an unknown program reads the real passwords or cookies of your browsers, Discord, Steam or Roblox. Those apps themselves may still read them.",
+    tip_guard_clipboard: "Malware secretly swaps a copied crypto address or IBAN for its own so your money goes to the thief. BaitGuard spots the swap and freezes the program.",
+    tip_guard_autostart: "Malware often adds itself to autostart so it runs again after every reboot, or changes the hosts file to redirect websites. BaitGuard reports it and has Defender check the file.",
+    tip_guard_dns: "Data thieves like to send stolen data through Telegram, Discord webhooks or upload sites. BaitGuard notices when an unknown program contacts such addresses. Needs Sysmon.",
+    tip_guard_powershell: "PowerShell is a Windows tool attackers use to read and send passwords without a file of their own. BaitGuard stops scripts that do both at once.",
+    tip_guard_ransom: "Ransomware encrypts your documents and demands money. If an unknown program deletes or changes many documents within seconds, BaitGuard freezes it. Needs Sysmon.",
+    tip_quarantine: "A killed malicious program is moved to a locked folder so it cannot start again. One click brings it back. Windows and Program Files are never moved.",
+    tip_block_internet: "Frozen programs also lose internet access (Windows Firewall). That way nothing stolen can be sent out, even if someone unfreezes them.",
+    tAccess: "Activity", tBaits: "Baits", tSettings: "Settings",
+    cTime: "Time", cProg: "Program", cPid: "PID", cObj: "Target", cWhat: "What", cAct: "Action", cReact: "Reaction",
+    none: "No access yet – all quiet.",
+    resume: "Resume", kill: "Kill", test: "Run test", scan: "Scan PC", log: "Log",
+    reset: "Reset alarm", unblock: "Lift internet blocks", update: "Update", remove: "Remove baits",
+    confirmRemove: "Delete all baits and quit BaitGuard?", confirmUpdate: "Update BaitGuard now?\nIt will restart briefly.",
+    sReact: "When a program touches a bait or attacks BaitGuard",
+    freeze: "Freeze (recommended)", killR: "Kill at once", warn: "Warn only (unsafe)",
+    freezeH: "The program is paused, you decide afterwards.", killH: "The program is killed without asking.", warnH: "Nothing is paused – you only get a message.",
+    block_internet: "Also cut the frozen program off the internet",
+    sGuards: "Protections",
+    guard_stores: "Real password/cookie stores (browsers, Discord, Steam, Roblox …)",
+    guard_clipboard: "Clipboard (copied crypto address/IBAN gets swapped)",
+    guard_autostart: "New autostart entries and hosts file",
+    guard_dns: "Connections to Telegram/Discord uploads etc. (needs Sysmon)",
+    guard_powershell: "PowerShell scripts that steal passwords",
+    sScan: "Defender full scan when idle", full_scan: "Automatically when the PC is unused for 15 min (never while gaming)",
+    every: "Every", days: "days",
+    sReport: "Report & log", weekly_report: "Weekly summary (notification, bottom right)",
+    log_info: "Log harmless info (e.g. “Discord reads Discord (allowed)”)",
+    save: "Save", saved: "Saved ✓",
+    fFrozen: "FROZEN", fWarn: "WARNING", fInfo: "INFO",
+    target: "Target", path: "Path", action: "Action", rtime: "Reaction time",
+    adviceProc: "No normal program touches this file. If it wasn't you, kill the program and scan your PC.",
+    adviceAlarm: "If it wasn't you: click “Scan PC” in the main window.",
+    killBtn: "Kill program", resumeBtn: "That was me – resume", ok: "OK", unknown: "Unknown",
+    allow: "Always allow", allowedNow: "allowed ✓", sAllowed: "Always allowed programs", noneAllowed: "None yet. Warnings about verified apps show “Always allow”.",
+    tQuar: "Quarantine", noQuar: "Empty – nothing locked away.", restore: "Restore", del: "Delete forever",
+    confirmRestore: "Really put the file back? It belongs to a program that touched a bait.",
+    confirmDel: "Delete the file forever? This cannot be undone.",
+    quarantine: "Move killed programs to quarantine (never Windows/Program Files)",
+    guard_ransom: "Ransomware behaviour: many documents changed/deleted within seconds (needs Sysmon)",
+    updateTo: "Update to ", version: "Version ",
+    unallow: "Remove", allowHint: "Applies to this exact file only. After an update of the program the warning comes back once.",
+    newBait: "New bait", create: "Choose folder and create", fileName: "File name", move: "Move", delBait: "Delete",
+    fixed: "fixed place", fixedTip: "Sits where data thieves look for wallets and browser passwords – can only be deleted.",
+    confirmBaitDel: "Delete this bait? It no longer protects this spot.",
+    baitHint: "Good spots: Desktop, Documents, Downloads. Not in OneDrive (syncing triggers an alarm). Extensions: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Bring back deleted default baits",
+    k_passwords: "Password list", k_codes: "2FA backup codes", k_seed: "Wallet seed", k_bank: "Bank statement", k_keepass: "KeePass database", k_wallet: "Bitcoin wallet",
+    e_name: "File name not allowed. Allowed e.g. .txt, .csv, .kdbx, .dat, .json, .key – no images, PDFs or Office files.",
+    e_folder: "Only folders inside your user folder (e.g. Desktop, Documents), not OneDrive.",
+    e_exists: "A file with this name already exists there. BaitGuard never overwrites real files.",
+    e_limit: "At most 30 own baits.", e_link: "The folder is a link (junction) – BaitGuard creates nothing there.",
+    e_gone: "This bait no longer exists.", e_fixed: "This bait stays where it is.", e_error: "That didn't work – details in the log.", cancel: "Cancel", updating: "Updating – BaitGuard will restart in a moment …", updDenied: "Update cancelled – the Windows prompt was declined. BaitGuard keeps running unchanged."
+  },
+  es: {
+    sub: "Antivirus de cebos", active: "Protección activa", alarm: "Acceso detectado",
+    baits: "Cebos", baitsD: "colocados y bloqueados", on: "activo", missing: "falta",
+    sysmonOn: "Se detectan accesos directos al disco y ataques", sysmonOff: "No se detectan accesos directos al disco",
+    guards: "Guardianes", guardsD: "activados",
+    tipBaits: "Los cebos son archivos falsos (p. ej. una lista de contraseñas). Ningún programa normal los abre. Quien los toca es sospechoso y se congela.",
+    tipSysmon: "Sysmon es una herramienta gratuita de Microsoft que registra con detalle lo que hacen los programas. Sin ella, BaitGuard detecta menos ataques (p. ej. ransomware).",
+    tipGuards: "Las protecciones son vigilantes individuales, p. ej. para las contraseñas del navegador o el portapapeles. En Ajustes puedes activar o desactivar cada una. Por defecto: todas activas.",
+    tipReact: "Lo que hace BaitGuard cuando un programa toca un cebo. Congelar es lo más seguro: el programa se detiene y tú decides.",
+    tipScan: "Microsoft Defender revisa todo el PC, pero solo mientras no lo usas.",
+    onlyBaits: "Solo borrar cebos",
+    baitsGone: "Cebos borrados. BaitGuard sigue protegiéndote con las demás protecciones. Recupéralos en la pestaña «Cebos».",
+    addAllowed: "Añadir programa",
+    e_unsigned: "Solo los programas verificados (con firma digital) pueden permitirse siempre. Los programas sin firma se siguen congelando por seguridad.",
+    tip_guard_stores: "Detecta cuando un programa desconocido lee las contraseñas o cookies reales de tus navegadores, Discord, Steam o Roblox. Esas apps pueden seguir leyéndolas.",
+    tip_guard_clipboard: "El malware cambia en secreto una dirección cripto o un IBAN copiado por el suyo para quedarse con tu dinero. BaitGuard detecta el cambio y congela el programa.",
+    tip_guard_autostart: "El malware suele añadirse al inicio automático para volver a ejecutarse tras cada reinicio, o cambia el archivo hosts para desviar webs. BaitGuard lo avisa y hace que Defender revise el archivo.",
+    tip_guard_dns: "Los ladrones de datos suelen enviar lo robado por Telegram, webhooks de Discord o webs de subida. BaitGuard detecta cuando un programa desconocido contacta esas direcciones. Necesita Sysmon.",
+    tip_guard_powershell: "PowerShell es una herramienta de Windows que los atacantes usan para leer y enviar contraseñas sin un archivo propio. BaitGuard detiene los scripts que hacen ambas cosas a la vez.",
+    tip_guard_ransom: "El ransomware cifra tus documentos y pide un rescate. Si un programa desconocido borra o cambia muchos documentos en pocos segundos, BaitGuard lo congela. Necesita Sysmon.",
+    tip_quarantine: "Un programa malicioso cerrado se mueve a una carpeta bloqueada para que no pueda volver a arrancar. Un clic lo recupera. Windows y Program Files nunca se mueven.",
+    tip_block_internet: "Los programas congelados además se quedan sin internet (Firewall de Windows). Así no pueden enviar nada robado, aunque alguien los descongele.",
+    tAccess: "Accesos", tBaits: "Cebos", tSettings: "Ajustes",
+    cTime: "Hora", cProg: "Programa", cObj: "Destino", cWhat: "Qué", cAct: "Acción", cReact: "Reacción",
+    none: "Aún no hay accesos – todo tranquilo.",
+    resume: "Reanudar", kill: "Finalizar", test: "Iniciar prueba", scan: "Analizar PC", log: "Registro",
+    reset: "Restablecer alarma", unblock: "Quitar bloqueos de Internet", update: "Actualizar", remove: "Quitar cebos",
+    confirmRemove: "¿Borrar todos los cebos y cerrar BaitGuard?", confirmUpdate: "¿Actualizar BaitGuard ahora?\nSe reiniciará un momento.",
+    sReact: "Cuando un programa toca un cebo o ataca a BaitGuard",
+    freeze: "Congelar (recomendado)", killR: "Finalizar al instante", warn: "Solo avisar (inseguro)",
+    freezeH: "El programa se pausa y tú decides después.", killH: "El programa se cierra sin preguntar.", warnH: "No se pausa nada – solo recibes un aviso.",
+    block_internet: "Desconectar también de Internet el programa congelado",
+    sGuards: "Guardianes",
+    guard_stores: "Almacenes reales de contraseñas/cookies (navegadores, Discord, Steam, Roblox …)",
+    guard_clipboard: "Portapapeles (se cambia una dirección cripto/IBAN copiada)",
+    guard_autostart: "Nuevas entradas de inicio automático y archivo hosts",
+    guard_dns: "Conexiones a subidas de Telegram/Discord, etc. (requiere Sysmon)",
+    guard_powershell: "Scripts de PowerShell que roban contraseñas",
+    sScan: "Análisis completo de Defender en reposo", full_scan: "Automático cuando el PC lleva 15 min sin uso (nunca al jugar)",
+    every: "Cada", days: "días",
+    sReport: "Informe y registro", weekly_report: "Resumen semanal (notificación abajo a la derecha)",
+    log_info: "Registrar información inofensiva (p. ej. “Discord lee Discord (permitido)”)",
+    save: "Guardar", saved: "Guardado ✓",
+    fFrozen: "CONGELADO", fWarn: "AVISO", fInfo: "INFO",
+    target: "Destino", path: "Ruta", action: "Acción", rtime: "Tiempo de reacción",
+    adviceProc: "Ningún programa normal toca este archivo. Si no fuiste tú, finaliza el programa y analiza el PC.",
+    adviceAlarm: "Si no fuiste tú: pulsa “Analizar PC” en la ventana principal.",
+    killBtn: "Finalizar programa", resumeBtn: "Fui yo – reanudar", unknown: "Desconocido",
+    allow: "Permitir siempre", allowedNow: "permitido ✓", sAllowed: "Programas siempre permitidos", noneAllowed: "Ninguno aún. En avisos de apps verificadas aparece “Permitir siempre”.",
+    tQuar: "Cuarentena", noQuar: "Vacía – nada encerrado.", restore: "Restaurar", del: "Eliminar para siempre",
+    confirmRestore: "¿Seguro que quieres devolver el archivo? Pertenece a un programa que tocó un cebo.",
+    confirmDel: "¿Eliminar el archivo para siempre? No se puede deshacer.",
+    quarantine: "Mover programas finalizados a cuarentena (nunca Windows/Program Files)",
+    guard_ransom: "Comportamiento de ransomware: muchos documentos cambiados/borrados en segundos (requiere Sysmon)",
+    updateTo: "Actualizar a ", version: "Versión ",
+    unallow: "Quitar", allowHint: "Solo vale para este archivo exacto. Tras una actualización del programa, el aviso vuelve una vez.",
+    newBait: "Nuevo cebo", create: "Elegir carpeta y crear", fileName: "Nombre de archivo", move: "Mover", delBait: "Eliminar",
+    fixed: "lugar fijo", fixedTip: "Está donde los ladrones de datos buscan carteras y contraseñas del navegador – solo se puede eliminar.",
+    confirmBaitDel: "¿Eliminar este cebo? Ya no protegerá este lugar.",
+    baitHint: "Buenos lugares: Escritorio, Documentos, Descargas. No en OneDrive (la sincronización activa la alarma). Extensiones: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Recuperar cebos estándar eliminados",
+    k_passwords: "Lista de contraseñas", k_codes: "Códigos de respaldo 2FA", k_seed: "Semilla de cartera", k_bank: "Extracto bancario", k_keepass: "Base de datos KeePass", k_wallet: "Cartera Bitcoin",
+    e_name: "Nombre de archivo no permitido. Se permiten p. ej. .txt, .csv, .kdbx, .dat, .json, .key – sin imágenes, PDF ni archivos de Office.",
+    e_folder: "Solo carpetas dentro de tu carpeta de usuario (p. ej. Escritorio, Documentos), no OneDrive.",
+    e_exists: "Ya existe un archivo con ese nombre ahí. BaitGuard nunca sobrescribe archivos reales.",
+    e_limit: "Máximo 30 cebos propios.", e_link: "La carpeta es un enlace (junction) – BaitGuard no crea nada ahí.",
+    e_gone: "Este cebo ya no existe.", e_fixed: "Este cebo se queda en su sitio.", e_error: "No funcionó – detalles en el registro.", cancel: "Cancelar", updating: "Actualizando – BaitGuard se reiniciará en un momento …", updDenied: "Actualización cancelada: se rechazó el aviso de Windows. BaitGuard sigue funcionando sin cambios."
+  },
+  fr: {
+    sub: "Antivirus à appâts", active: "Protection active", alarm: "Accès détecté",
+    baits: "Appâts", baitsD: "posés et verrouillés", on: "actif", missing: "absent",
+    sysmonOn: "Accès disque brut et attaques détectés", sysmonOff: "Accès disque brut non détecté",
+    guards: "Gardiens", guardsD: "activés",
+    tipBaits: "Les appâts sont de faux fichiers (p. ex. une liste de mots de passe). Aucun programme normal ne les ouvre. Qui y touche est suspect et gelé.",
+    tipSysmon: "Sysmon est un outil Microsoft gratuit qui enregistre précisément ce que font les programmes. Sans lui, BaitGuard détecte moins d'attaques (p. ex. rançongiciels).",
+    tipGuards: "Les protections sont des surveillants individuels, p. ex. pour les mots de passe du navigateur ou le presse-papiers. Dans Paramètres, chacune s'active ou se désactive. Par défaut : toutes actives.",
+    tipReact: "Ce que fait BaitGuard quand un programme touche un appât. Geler est le plus sûr : le programme s'arrête et vous décidez.",
+    tipScan: "Microsoft Defender analyse tout le PC, mais seulement quand vous ne l'utilisez pas.",
+    onlyBaits: "Supprimer seulement les appâts",
+    baitsGone: "Appâts supprimés. BaitGuard continue de vous protéger avec les autres protections. Pour les rétablir : onglet « Appâts ».",
+    addAllowed: "Ajouter un programme",
+    e_unsigned: "Seuls les programmes vérifiés (signés numériquement) peuvent être toujours autorisés. Les programmes non signés restent gelés par sécurité.",
+    tip_guard_stores: "Repère quand un programme inconnu lit les vrais mots de passe ou cookies de vos navigateurs, de Discord, Steam ou Roblox. Ces applis peuvent toujours les lire elles-mêmes.",
+    tip_guard_clipboard: "Un logiciel malveillant remplace en secret une adresse crypto ou un IBAN copié par le sien pour détourner votre argent. BaitGuard repère l'échange et gèle le programme.",
+    tip_guard_autostart: "Les logiciels malveillants s'ajoutent souvent au démarrage automatique pour revenir après chaque redémarrage, ou modifient le fichier hosts pour détourner des sites. BaitGuard le signale et fait vérifier le fichier par Defender.",
+    tip_guard_dns: "Les voleurs de données envoient souvent leur butin via Telegram, des webhooks Discord ou des sites d'envoi. BaitGuard repère quand un programme inconnu contacte ces adresses. Nécessite Sysmon.",
+    tip_guard_powershell: "PowerShell est un outil Windows que les attaquants utilisent pour lire et envoyer des mots de passe sans fichier à eux. BaitGuard arrête les scripts qui font les deux à la fois.",
+    tip_guard_ransom: "Un rançongiciel chiffre vos documents et exige une rançon. Si un programme inconnu supprime ou modifie beaucoup de documents en quelques secondes, BaitGuard le gèle. Nécessite Sysmon.",
+    tip_quarantine: "Un programme malveillant arrêté est déplacé dans un dossier verrouillé pour qu'il ne puisse pas redémarrer. Un clic le rétablit. Windows et Program Files ne sont jamais déplacés.",
+    tip_block_internet: "Les programmes gelés perdent aussi l'accès à Internet (pare-feu Windows). Ainsi rien de volé ne peut être envoyé, même si quelqu'un les dégèle.",
+    tAccess: "Accès", tBaits: "Appâts", tSettings: "Paramètres",
+    cTime: "Heure", cProg: "Programme", cObj: "Cible", cWhat: "Quoi", cAct: "Action", cReact: "Réaction",
+    none: "Aucun accès pour l'instant – tout est calme.",
+    resume: "Reprendre", kill: "Arrêter", test: "Lancer un test", scan: "Analyser le PC", log: "Journal",
+    reset: "Réinitialiser l'alarme", unblock: "Lever les blocages Internet", update: "Mettre à jour", remove: "Retirer les appâts",
+    confirmRemove: "Supprimer tous les appâts et quitter BaitGuard ?", confirmUpdate: "Mettre à jour BaitGuard maintenant ?\nIl redémarrera brièvement.",
+    sReact: "Quand un programme touche un appât ou attaque BaitGuard",
+    freeze: "Geler (recommandé)", killR: "Arrêter aussitôt", warn: "Avertir seulement (risqué)",
+    freezeH: "Le programme est mis en pause, tu décides ensuite.", killH: "Le programme est arrêté sans demander.", warnH: "Rien n'est mis en pause – juste un message.",
+    block_internet: "Couper aussi Internet au programme gelé",
+    sGuards: "Gardiens",
+    guard_stores: "Vrais stockages de mots de passe/cookies (navigateurs, Discord, Steam, Roblox …)",
+    guard_clipboard: "Presse-papiers (adresse crypto/IBAN copiée remplacée)",
+    guard_autostart: "Nouvelles entrées de démarrage automatique et fichier hosts",
+    guard_dns: "Connexions aux envois Telegram/Discord, etc. (nécessite Sysmon)",
+    guard_powershell: "Scripts PowerShell qui volent des mots de passe",
+    sScan: "Analyse complète Defender au repos", full_scan: "Automatique quand le PC est inutilisé depuis 15 min (jamais en jeu)",
+    every: "Tous les", days: "jours",
+    sReport: "Rapport et journal", weekly_report: "Résumé hebdomadaire (notification en bas à droite)",
+    log_info: "Noter les infos inoffensives (p. ex. « Discord lit Discord (autorisé) »)",
+    save: "Enregistrer", saved: "Enregistré ✓",
+    fFrozen: "GELÉ", fWarn: "AVERTISSEMENT", fInfo: "INFO",
+    target: "Cible", path: "Chemin", action: "Action", rtime: "Temps de réaction",
+    adviceProc: "Aucun programme normal ne touche ce fichier. Si ce n'était pas toi, arrête le programme et analyse le PC.",
+    adviceAlarm: "Si ce n'était pas toi : clique sur « Analyser le PC » dans la fenêtre principale.",
+    killBtn: "Arrêter le programme", resumeBtn: "C'était moi – reprendre", unknown: "Inconnu",
+    allow: "Toujours autoriser", allowedNow: "autorisé ✓", sAllowed: "Programmes toujours autorisés", noneAllowed: "Aucun pour l'instant. Les avertissements sur des apps vérifiées affichent « Toujours autoriser ».",
+    tQuar: "Quarantaine", noQuar: "Vide – rien d'isolé.", restore: "Restaurer", del: "Supprimer définitivement",
+    confirmRestore: "Vraiment remettre le fichier ? Il appartient à un programme qui a touché un appât.",
+    confirmDel: "Supprimer le fichier définitivement ? C'est irréversible.",
+    quarantine: "Mettre les programmes arrêtés en quarantaine (jamais Windows/Program Files)",
+    guard_ransom: "Comportement de rançongiciel : nombreux documents modifiés/supprimés en quelques secondes (nécessite Sysmon)",
+    updateTo: "Mettre à jour vers ", version: "Version ",
+    unallow: "Retirer", allowHint: "Vaut uniquement pour ce fichier précis. Après une mise à jour du programme, l'avertissement revient une fois.",
+    newBait: "Nouvel appât", create: "Choisir un dossier et créer", fileName: "Nom du fichier", move: "Déplacer", delBait: "Supprimer",
+    fixed: "emplacement fixe", fixedTip: "Placé là où les voleurs de données cherchent portefeuilles et mots de passe du navigateur – suppression seulement.",
+    confirmBaitDel: "Supprimer cet appât ? Il ne protégera plus cet endroit.",
+    baitHint: "Bons endroits : Bureau, Documents, Téléchargements. Pas dans OneDrive (la synchronisation déclenche l'alarme). Extensions : .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Rétablir les appâts standard supprimés",
+    k_passwords: "Liste de mots de passe", k_codes: "Codes de secours 2FA", k_seed: "Phrase de récupération", k_bank: "Relevé bancaire", k_keepass: "Base KeePass", k_wallet: "Portefeuille Bitcoin",
+    e_name: "Nom de fichier non autorisé. Autorisés p. ex. .txt, .csv, .kdbx, .dat, .json, .key – pas d'images, de PDF ni de fichiers Office.",
+    e_folder: "Uniquement des dossiers de ton dossier utilisateur (p. ex. Bureau, Documents), pas OneDrive.",
+    e_exists: "Un fichier de ce nom existe déjà à cet endroit. BaitGuard n'écrase jamais de vrais fichiers.",
+    e_limit: "30 appâts personnels maximum.", e_link: "Le dossier est un lien (junction) – BaitGuard n'y crée rien.",
+    e_gone: "Cet appât n'existe plus.", e_fixed: "Cet appât reste à sa place.", e_error: "Échec – détails dans le journal.", cancel: "Annuler", updating: "Mise à jour en cours – BaitGuard va redémarrer …", updDenied: "Mise à jour annulée – la demande de Windows a été refusée. BaitGuard continue de fonctionner sans changement."
+  },
+  it: {
+    sub: "Antivirus a esca", active: "Protezione attiva", alarm: "Accesso rilevato",
+    baits: "Esche", baitsD: "posizionate e bloccate", on: "attivo", missing: "assente",
+    sysmonOn: "Accessi diretti al disco e attacchi rilevati", sysmonOff: "Accessi diretti al disco non rilevati",
+    guards: "Guardiani", guardsD: "attivi",
+    tipBaits: "Le esche sono file finti (es. un elenco di password). Nessun programma normale li apre. Chi li tocca è sospetto e viene congelato.",
+    tipSysmon: "Sysmon è uno strumento Microsoft gratuito che registra con precisione cosa fanno i programmi. Senza, BaitGuard rileva meno attacchi (es. ransomware).",
+    tipGuards: "Le protezioni sono singoli controlli, es. per le password del browser o gli appunti. In Impostazioni puoi attivare o disattivare ognuna. Predefinito: tutte attive.",
+    tipReact: "Cosa fa BaitGuard quando un programma tocca un'esca. Congelare è la scelta più sicura: il programma si ferma e decidi tu.",
+    tipScan: "Microsoft Defender controlla tutto il PC, ma solo quando non lo usi.",
+    onlyBaits: "Elimina solo le esche",
+    baitsGone: "Esche eliminate. BaitGuard continua a proteggerti con le altre protezioni. Per ripristinarle: scheda «Esche».",
+    addAllowed: "Aggiungi programma",
+    e_unsigned: "Solo i programmi verificati (con firma digitale) possono essere sempre consentiti. Quelli senza firma vengono ancora congelati per sicurezza.",
+    tip_guard_stores: "Si accorge quando un programma sconosciuto legge le vere password o i cookie dei tuoi browser, di Discord, Steam o Roblox. Quelle app possono continuare a leggerli.",
+    tip_guard_clipboard: "Il malware sostituisce di nascosto un indirizzo crypto o un IBAN copiato con il proprio per prendersi i tuoi soldi. BaitGuard nota lo scambio e congela il programma.",
+    tip_guard_autostart: "Il malware spesso si aggiunge all'avvio automatico per ripartire dopo ogni riavvio, o modifica il file hosts per deviare i siti web. BaitGuard lo segnala e fa controllare il file a Defender.",
+    tip_guard_dns: "I ladri di dati spesso inviano il bottino tramite Telegram, webhook di Discord o siti di upload. BaitGuard nota quando un programma sconosciuto contatta questi indirizzi. Serve Sysmon.",
+    tip_guard_powershell: "PowerShell è uno strumento di Windows che gli aggressori usano per leggere e inviare password senza un file proprio. BaitGuard ferma gli script che fanno entrambe le cose insieme.",
+    tip_guard_ransom: "Il ransomware cifra i tuoi documenti e chiede un riscatto. Se un programma sconosciuto elimina o modifica molti documenti in pochi secondi, BaitGuard lo congela. Serve Sysmon.",
+    tip_quarantine: "Un programma dannoso chiuso viene spostato in una cartella bloccata così non può ripartire. Un clic lo ripristina. Windows e Program Files non vengono mai spostati.",
+    tip_block_internet: "I programmi congelati perdono anche l'accesso a Internet (Firewall di Windows). Così non possono inviare nulla di rubato, anche se qualcuno li scongela.",
+    tAccess: "Accessi", tBaits: "Esche", tSettings: "Impostazioni",
+    cTime: "Ora", cProg: "Programma", cObj: "Obiettivo", cWhat: "Cosa", cAct: "Azione", cReact: "Reazione",
+    none: "Ancora nessun accesso – tutto tranquillo.",
+    resume: "Riprendi", kill: "Termina", test: "Avvia test", scan: "Scansiona PC", log: "Registro",
+    reset: "Azzera allarme", unblock: "Rimuovi blocchi Internet", update: "Aggiorna", remove: "Rimuovi esche",
+    confirmRemove: "Eliminare tutte le esche e chiudere BaitGuard?", confirmUpdate: "Aggiornare BaitGuard ora?\nSi riavvierà per un attimo.",
+    sReact: "Quando un programma tocca un'esca o attacca BaitGuard",
+    freeze: "Congela (consigliato)", killR: "Termina subito", warn: "Solo avviso (non sicuro)",
+    freezeH: "Il programma viene sospeso, poi decidi tu.", killH: "Il programma viene terminato senza chiedere.", warnH: "Nulla viene sospeso – ricevi solo un messaggio.",
+    block_internet: "Scollega anche da Internet il programma congelato",
+    sGuards: "Guardiani",
+    guard_stores: "Archivi reali di password/cookie (browser, Discord, Steam, Roblox …)",
+    guard_clipboard: "Appunti (indirizzo crypto/IBAN copiato viene sostituito)",
+    guard_autostart: "Nuove voci di avvio automatico e file hosts",
+    guard_dns: "Connessioni a upload di Telegram/Discord ecc. (richiede Sysmon)",
+    guard_powershell: "Script PowerShell che rubano password",
+    sScan: "Scansione completa Defender a riposo", full_scan: "Automatica quando il PC è inattivo da 15 min (mai mentre giochi)",
+    every: "Ogni", days: "giorni",
+    sReport: "Rapporto e registro", weekly_report: "Riepilogo settimanale (notifica in basso a destra)",
+    log_info: "Registra info innocue (es. “Discord legge Discord (consentito)”)",
+    save: "Salva", saved: "Salvato ✓",
+    fFrozen: "CONGELATO", fWarn: "AVVISO", fInfo: "INFO",
+    target: "Obiettivo", path: "Percorso", action: "Azione", rtime: "Tempo di reazione",
+    adviceProc: "Nessun programma normale tocca questo file. Se non sei stato tu, termina il programma e scansiona il PC.",
+    adviceAlarm: "Se non sei stato tu: premi “Scansiona PC” nella finestra principale.",
+    killBtn: "Termina programma", resumeBtn: "Ero io – riprendi", unknown: "Sconosciuto",
+    allow: "Consenti sempre", allowedNow: "consentito ✓", sAllowed: "Programmi sempre consentiti", noneAllowed: "Ancora nessuno. Negli avvisi su app verificate compare “Consenti sempre”.",
+    tQuar: "Quarantena", noQuar: "Vuota – niente isolato.", restore: "Ripristina", del: "Elimina definitivamente",
+    confirmRestore: "Rimettere davvero il file? Appartiene a un programma che ha toccato un'esca.",
+    confirmDel: "Eliminare il file definitivamente? Non si può annullare.",
+    quarantine: "Sposta i programmi terminati in quarantena (mai Windows/Program Files)",
+    guard_ransom: "Comportamento ransomware: molti documenti modificati/eliminati in pochi secondi (richiede Sysmon)",
+    updateTo: "Aggiorna a ", version: "Versione ",
+    unallow: "Rimuovi", allowHint: "Vale solo per questo file preciso. Dopo un aggiornamento del programma l'avviso torna una volta.",
+    newBait: "Nuova esca", create: "Scegli cartella e crea", fileName: "Nome file", move: "Sposta", delBait: "Elimina",
+    fixed: "posto fisso", fixedTip: "Si trova dove i ladri di dati cercano wallet e password del browser – si può solo eliminare.",
+    confirmBaitDel: "Eliminare questa esca? Non proteggerà più questo punto.",
+    baitHint: "Posti buoni: Desktop, Documenti, Download. Non in OneDrive (la sincronizzazione fa scattare l'allarme). Estensioni: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Ripristina le esche standard eliminate",
+    k_passwords: "Elenco password", k_codes: "Codici di backup 2FA", k_seed: "Seed del wallet", k_bank: "Estratto conto", k_keepass: "Database KeePass", k_wallet: "Wallet Bitcoin",
+    e_name: "Nome file non consentito. Consentiti ad es. .txt, .csv, .kdbx, .dat, .json, .key – niente immagini, PDF o file Office.",
+    e_folder: "Solo cartelle nella tua cartella utente (es. Desktop, Documenti), non OneDrive.",
+    e_exists: "Lì esiste già un file con questo nome. BaitGuard non sovrascrive mai file veri.",
+    e_limit: "Al massimo 30 esche proprie.", e_link: "La cartella è un collegamento (junction) – BaitGuard non vi crea nulla.",
+    e_gone: "Questa esca non esiste più.", e_fixed: "Questa esca resta al suo posto.", e_error: "Non è riuscito – dettagli nel registro.", cancel: "Annulla", updating: "Aggiornamento in corso – BaitGuard si riavvierà tra poco …", updDenied: "Aggiornamento annullato: la richiesta di Windows è stata rifiutata. BaitGuard continua a funzionare invariato."
+  },
+  nl: {
+    sub: "Lokaas-antivirus", active: "Bescherming actief", alarm: "Toegang gedetecteerd",
+    baits: "Lokaas", baitsD: "uitgelegd en vergrendeld", on: "actief", missing: "ontbreekt",
+    sysmonOn: "Directe schijftoegang en aanvallen worden herkend", sysmonOff: "Directe schijftoegang wordt niet herkend",
+    guards: "Bewakers", guardsD: "ingeschakeld",
+    tipBaits: "Lokaas zijn nepbestanden (bijv. een wachtwoordenlijst). Geen normaal programma opent ze. Wie ze aanraakt is verdacht en wordt bevroren.",
+    tipSysmon: "Sysmon is een gratis Microsoft-programma dat nauwkeurig bijhoudt wat programma's doen. Zonder Sysmon herkent BaitGuard minder aanvallen (bijv. ransomware).",
+    tipGuards: "Bewakers zijn losse beveiligingen, bijv. voor browserwachtwoorden of het klembord. Bij Instellingen zet je ze afzonderlijk aan of uit. Standaard: alles aan.",
+    tipReact: "Wat BaitGuard doet als een programma een lokaas aanraakt. Bevriezen is het veiligst: het programma stopt en jij beslist.",
+    tipScan: "Microsoft Defender controleert de hele pc, maar alleen als je hem niet gebruikt.",
+    onlyBaits: "Alleen lokaas verwijderen",
+    baitsGone: "Al het lokaas is verwijderd. BaitGuard beschermt je verder met de andere beveiligingen. Terughalen: tabblad ‘Lokaas’.",
+    addAllowed: "Programma toevoegen",
+    e_unsigned: "Alleen geverifieerde (digitaal ondertekende) programma's kunnen altijd worden toegestaan. Niet-ondertekende programma's worden voor de veiligheid nog steeds bevroren.",
+    tip_guard_stores: "Merkt op wanneer een onbekend programma de echte wachtwoorden of cookies van je browsers, Discord, Steam of Roblox leest. Die apps zelf mogen dat gewoon blijven doen.",
+    tip_guard_clipboard: "Malware verruilt stiekem een gekopieerd crypto-adres of IBAN voor het eigen adres, zodat je geld bij de dief belandt. BaitGuard ziet de ruil en bevriest het programma.",
+    tip_guard_autostart: "Malware zet zichzelf vaak in de autostart om na elke herstart weer te draaien, of wijzigt het hosts-bestand om websites om te leiden. BaitGuard meldt dat en laat Defender het bestand controleren.",
+    tip_guard_dns: "Datadieven sturen buit vaak via Telegram, Discord-webhooks of uploadsites weg. BaitGuard merkt op wanneer een onbekend programma zulke adressen benadert. Vereist Sysmon.",
+    tip_guard_powershell: "PowerShell is een Windows-hulpmiddel waarmee aanvallers zonder eigen bestand wachtwoorden uitlezen en versturen. BaitGuard stopt scripts die beide tegelijk doen.",
+    tip_guard_ransom: "Ransomware versleutelt je documenten en eist losgeld. Verwijdert of wijzigt een onbekend programma veel documenten binnen enkele seconden, dan bevriest BaitGuard het. Vereist Sysmon.",
+    tip_quarantine: "Een beëindigd schadelijk programma wordt naar een vergrendelde map verplaatst, zodat het niet opnieuw kan starten. Eén klik haalt het terug. Windows en Program Files worden nooit verplaatst.",
+    tip_block_internet: "Bevroren programma's krijgen daarnaast geen internet meer (Windows Firewall). Zo kan er niets gestolens weg, zelfs als iemand ze ontdooit.",
+    tAccess: "Toegang", tBaits: "Lokaas", tSettings: "Instellingen",
+    cTime: "Tijd", cProg: "Programma", cObj: "Doel", cWhat: "Wat", cAct: "Actie", cReact: "Reactie",
+    none: "Nog geen toegang – alles rustig.",
+    resume: "Hervatten", kill: "Beëindigen", test: "Test starten", scan: "Pc scannen", log: "Logboek",
+    reset: "Alarm resetten", unblock: "Internetblokkades opheffen", update: "Bijwerken", remove: "Lokaas verwijderen",
+    confirmRemove: "Al het lokaas verwijderen en BaitGuard afsluiten?", confirmUpdate: "BaitGuard nu bijwerken?\nHet programma start kort opnieuw.",
+    sReact: "Als een programma lokaas aanraakt of BaitGuard aanvalt",
+    freeze: "Bevriezen (aanbevolen)", killR: "Direct beëindigen", warn: "Alleen waarschuwen (onveilig)",
+    freezeH: "Het programma wordt gepauzeerd, daarna beslis jij.", killH: "Het programma wordt zonder vragen beëindigd.", warnH: "Niets wordt gepauzeerd – je krijgt alleen een melding.",
+    block_internet: "Bevroren programma ook van internet afsluiten",
+    sGuards: "Bewakers",
+    guard_stores: "Echte wachtwoord-/cookieopslag (browsers, Discord, Steam, Roblox …)",
+    guard_clipboard: "Klembord (gekopieerd crypto-adres/IBAN wordt verwisseld)",
+    guard_autostart: "Nieuwe autostart-items en hosts-bestand",
+    guard_dns: "Verbindingen naar Telegram/Discord-uploads enz. (vereist Sysmon)",
+    guard_powershell: "PowerShell-scripts die wachtwoorden stelen",
+    sScan: "Volledige Defender-scan bij inactiviteit", full_scan: "Automatisch als de pc 15 min niet wordt gebruikt (nooit tijdens gamen)",
+    every: "Elke", days: "dagen",
+    sReport: "Rapport en logboek", weekly_report: "Wekelijks overzicht (melding rechtsonder)",
+    log_info: "Onschuldige info vastleggen (bijv. “Discord leest Discord (toegestaan)”)",
+    save: "Opslaan", saved: "Opgeslagen ✓",
+    fFrozen: "BEVROREN", fWarn: "WAARSCHUWING", fInfo: "INFO",
+    target: "Doel", path: "Pad", action: "Actie", rtime: "Reactietijd",
+    adviceProc: "Geen normaal programma raakt dit bestand aan. Was jij het niet, beëindig dan het programma en scan de pc.",
+    adviceAlarm: "Was jij het niet: klik op “Pc scannen” in het hoofdvenster.",
+    killBtn: "Programma beëindigen", resumeBtn: "Dat was ik – hervatten", unknown: "Onbekend",
+    allow: "Altijd toestaan", allowedNow: "toegestaan ✓", sAllowed: "Altijd toegestane programma's", noneAllowed: "Nog geen. Bij waarschuwingen over geverifieerde apps verschijnt “Altijd toestaan”.",
+    tQuar: "Quarantaine", noQuar: "Leeg – niets opgesloten.", restore: "Herstellen", del: "Definitief verwijderen",
+    confirmRestore: "Bestand echt terugzetten? Het hoort bij een programma dat lokaas heeft aangeraakt.",
+    confirmDel: "Bestand definitief verwijderen? Dit kan niet ongedaan worden gemaakt.",
+    quarantine: "Beëindigde programma's in quarantaine plaatsen (nooit Windows/Program Files)",
+    guard_ransom: "Ransomwaregedrag: veel documenten binnen seconden gewijzigd/verwijderd (vereist Sysmon)",
+    updateTo: "Bijwerken naar ", version: "Versie ",
+    unallow: "Verwijderen", allowHint: "Geldt alleen voor precies dit bestand. Na een update van het programma komt de waarschuwing één keer terug.",
+    newBait: "Nieuw lokaas", create: "Map kiezen en aanmaken", fileName: "Bestandsnaam", move: "Verplaatsen", delBait: "Verwijderen",
+    fixed: "vaste plek", fixedTip: "Ligt waar datadieven naar wallets en browserwachtwoorden zoeken – alleen verwijderen mogelijk.",
+    confirmBaitDel: "Dit lokaas verwijderen? Deze plek wordt dan niet meer beschermd.",
+    baitHint: "Goede plekken: Bureaublad, Documenten, Downloads. Niet in OneDrive (synchroniseren geeft alarm). Extensies: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Verwijderd standaardlokaas terughalen",
+    k_passwords: "Wachtwoordlijst", k_codes: "2FA-back-upcodes", k_seed: "Wallet-seed", k_bank: "Bankafschrift", k_keepass: "KeePass-database", k_wallet: "Bitcoin-wallet",
+    e_name: "Bestandsnaam niet toegestaan. Toegestaan zijn bijv. .txt, .csv, .kdbx, .dat, .json, .key – geen afbeeldingen, pdf's of Office-bestanden.",
+    e_folder: "Alleen mappen in je gebruikersmap (bijv. Bureaublad, Documenten), niet OneDrive.",
+    e_exists: "Daar staat al een bestand met deze naam. BaitGuard overschrijft nooit echte bestanden.",
+    e_limit: "Maximaal 30 eigen lokaasbestanden.", e_link: "De map is een koppeling (junction) – BaitGuard maakt daar niets aan.",
+    e_gone: "Dit lokaas bestaat niet meer.", e_fixed: "Dit lokaas blijft op zijn plek.", e_error: "Dat is niet gelukt – details in het logboek.",
+    cancel: "Annuleren", updating: "Bijwerken – BaitGuard start zo opnieuw …", updDenied: "Update geannuleerd – de Windows-melding is geweigerd. BaitGuard blijft ongewijzigd draaien."
+  },
+  pt: {
+    sub: "Antivírus de iscas", active: "Proteção ativa", alarm: "Acesso detectado",
+    baits: "Iscas", baitsD: "colocadas e bloqueadas", on: "ativo", missing: "ausente",
+    sysmonOn: "Acesso direto ao disco e ataques detectados", sysmonOff: "Acesso direto ao disco não detectado",
+    guards: "Guardas", guardsD: "ativados",
+    tipBaits: "Iscas são arquivos falsos (p. ex. uma lista de senhas). Nenhum programa normal os abre. Quem os toca é suspeito e fica congelado.",
+    tipSysmon: "O Sysmon é uma ferramenta gratuita da Microsoft que registra exatamente o que os programas fazem. Sem ele, o BaitGuard detecta menos ataques (p. ex. ransomware).",
+    tipGuards: "As proteções são vigias individuais, p. ex. para senhas do navegador ou a área de transferência. Em Configurações você liga ou desliga cada uma. Padrão: todas ligadas.",
+    tipReact: "O que o BaitGuard faz quando um programa toca uma isca. Congelar é o mais seguro: o programa para e você decide.",
+    tipScan: "O Microsoft Defender verifica o PC inteiro, mas só enquanto você não o usa.",
+    onlyBaits: "Excluir só as iscas",
+    baitsGone: "Iscas excluídas. O BaitGuard continua protegendo você com as outras proteções. Para trazê-las de volta: aba “Iscas”.",
+    addAllowed: "Adicionar programa",
+    e_unsigned: "Só programas verificados (com assinatura digital) podem ser sempre permitidos. Programas sem assinatura continuam sendo congelados por segurança.",
+    tip_guard_stores: "Percebe quando um programa desconhecido lê as senhas ou cookies reais dos seus navegadores, Discord, Steam ou Roblox. Esses apps continuam podendo lê-los.",
+    tip_guard_clipboard: "Um malware troca em segredo um endereço cripto ou IBAN copiado pelo dele para ficar com seu dinheiro. O BaitGuard percebe a troca e congela o programa.",
+    tip_guard_autostart: "Malwares costumam se colocar na inicialização automática para voltar após cada reinício, ou mudam o arquivo hosts para desviar sites. O BaitGuard avisa e faz o Defender verificar o arquivo.",
+    tip_guard_dns: "Ladrões de dados costumam enviar o que roubaram por Telegram, webhooks do Discord ou sites de upload. O BaitGuard percebe quando um programa desconhecido acessa esses endereços. Precisa do Sysmon.",
+    tip_guard_powershell: "O PowerShell é uma ferramenta do Windows que atacantes usam para ler e enviar senhas sem um arquivo próprio. O BaitGuard para scripts que fazem as duas coisas ao mesmo tempo.",
+    tip_guard_ransom: "O ransomware criptografa seus documentos e pede resgate. Se um programa desconhecido apagar ou mudar muitos documentos em poucos segundos, o BaitGuard o congela. Precisa do Sysmon.",
+    tip_quarantine: "Um programa malicioso encerrado é movido para uma pasta bloqueada para não iniciar de novo. Um clique o traz de volta. Windows e Program Files nunca são movidos.",
+    tip_block_internet: "Programas congelados também ficam sem internet (Firewall do Windows). Assim nada roubado pode ser enviado, mesmo que alguém os descongele.",
+    tAccess: "Acessos", tBaits: "Iscas", tSettings: "Configurações",
+    cTime: "Hora", cProg: "Programa", cObj: "Alvo", cWhat: "O quê", cAct: "Ação", cReact: "Reação",
+    none: "Nenhum acesso ainda – tudo tranquilo.",
+    resume: "Retomar", kill: "Encerrar", test: "Iniciar teste", scan: "Verificar PC", log: "Log",
+    reset: "Redefinir alarme", unblock: "Remover bloqueios de Internet", update: "Atualizar", remove: "Remover iscas",
+    confirmRemove: "Excluir todas as iscas e fechar o BaitGuard?", confirmUpdate: "Atualizar o BaitGuard agora?\nEle vai reiniciar rapidamente.",
+    sReact: "Quando um programa toca uma isca ou ataca o BaitGuard",
+    freeze: "Congelar (recomendado)", killR: "Encerrar na hora", warn: "Só avisar (inseguro)",
+    freezeH: "O programa é pausado e você decide depois.", killH: "O programa é encerrado sem perguntar.", warnH: "Nada é pausado – você só recebe uma mensagem.",
+    block_internet: "Também desconectar da Internet o programa congelado",
+    sGuards: "Guardas",
+    guard_stores: "Armazenamentos reais de senhas/cookies (navegadores, Discord, Steam, Roblox …)",
+    guard_clipboard: "Área de transferência (endereço cripto/IBAN copiado é trocado)",
+    guard_autostart: "Novas entradas de inicialização automática e arquivo hosts",
+    guard_dns: "Conexões a uploads do Telegram/Discord etc. (requer Sysmon)",
+    guard_powershell: "Scripts do PowerShell que roubam senhas",
+    sScan: "Verificação completa do Defender em repouso", full_scan: "Automática quando o PC fica 15 min sem uso (nunca durante jogos)",
+    every: "A cada", days: "dias",
+    sReport: "Relatório e log", weekly_report: "Resumo semanal (notificação no canto inferior direito)",
+    log_info: "Registrar informações inofensivas (ex.: “Discord lê Discord (permitido)”)",
+    save: "Salvar", saved: "Salvo ✓",
+    fFrozen: "CONGELADO", fWarn: "AVISO", fInfo: "INFO",
+    target: "Alvo", path: "Caminho", action: "Ação", rtime: "Tempo de reação",
+    adviceProc: "Nenhum programa normal toca este arquivo. Se não foi você, encerre o programa e verifique o PC.",
+    adviceAlarm: "Se não foi você: clique em “Verificar PC” na janela principal.",
+    killBtn: "Encerrar programa", resumeBtn: "Fui eu – retomar", unknown: "Desconhecido",
+    allow: "Permitir sempre", allowedNow: "permitido ✓", sAllowed: "Programas sempre permitidos", noneAllowed: "Nenhum ainda. Avisos sobre apps verificados mostram “Permitir sempre”.",
+    tQuar: "Quarentena", noQuar: "Vazia – nada isolado.", restore: "Restaurar", del: "Excluir para sempre",
+    confirmRestore: "Devolver mesmo o arquivo? Ele pertence a um programa que tocou uma isca.",
+    confirmDel: "Excluir o arquivo para sempre? Isso não pode ser desfeito.",
+    quarantine: "Mover programas encerrados para a quarentena (nunca Windows/Program Files)",
+    guard_ransom: "Comportamento de ransomware: muitos documentos alterados/excluídos em segundos (requer Sysmon)",
+    updateTo: "Atualizar para ", version: "Versão ",
+    unallow: "Remover", allowHint: "Vale só para este arquivo exato. Após uma atualização do programa, o aviso volta uma vez.",
+    newBait: "Nova isca", create: "Escolher pasta e criar", fileName: "Nome do arquivo", move: "Mover", delBait: "Excluir",
+    fixed: "local fixo", fixedTip: "Fica onde ladrões de dados procuram carteiras e senhas do navegador – só pode ser excluída.",
+    confirmBaitDel: "Excluir esta isca? Ela não protegerá mais este local.",
+    baitHint: "Bons lugares: Área de Trabalho, Documentos, Downloads. Não no OneDrive (a sincronização dispara o alarme). Extensões: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Restaurar iscas padrão excluídas",
+    k_passwords: "Lista de senhas", k_codes: "Códigos de backup 2FA", k_seed: "Seed da carteira", k_bank: "Extrato bancário", k_keepass: "Banco de dados KeePass", k_wallet: "Carteira Bitcoin",
+    e_name: "Nome de arquivo não permitido. Permitidos p. ex. .txt, .csv, .kdbx, .dat, .json, .key – sem imagens, PDFs ou arquivos do Office.",
+    e_folder: "Só pastas dentro da sua pasta de usuário (ex.: Área de Trabalho, Documentos), não o OneDrive.",
+    e_exists: "Já existe um arquivo com esse nome lá. O BaitGuard nunca sobrescreve arquivos reais.",
+    e_limit: "No máximo 30 iscas próprias.", e_link: "A pasta é um link (junction) – o BaitGuard não cria nada lá.",
+    e_gone: "Esta isca não existe mais.", e_fixed: "Esta isca fica no lugar.", e_error: "Não funcionou – detalhes no log.", cancel: "Cancelar", updating: "Atualizando – o BaitGuard vai reiniciar em instantes …", updDenied: "Atualização cancelada – o aviso do Windows foi recusado. O BaitGuard continua funcionando sem alterações."
+  },
+  pl: {
+    sub: "Antywirus z przynętami", active: "Ochrona aktywna", alarm: "Wykryto dostęp",
+    baits: "Przynęty", baitsD: "rozłożone i zablokowane", on: "aktywny", missing: "brak",
+    sysmonOn: "Wykrywa bezpośredni dostęp do dysku i ataki", sysmonOff: "Bezpośredni dostęp do dysku nie jest wykrywany",
+    guards: "Strażnicy", guardsD: "włączone",
+    tipBaits: "Przynęty to fałszywe pliki (np. lista haseł). Żaden zwykły program ich nie otwiera. Kto ich dotknie, jest podejrzany i zostaje zamrożony.",
+    tipSysmon: "Sysmon to darmowe narzędzie Microsoftu, które dokładnie zapisuje, co robią programy. Bez niego BaitGuard wykrywa mniej ataków (np. ransomware).",
+    tipGuards: "Strażnicy to pojedyncze zabezpieczenia, np. dla haseł przeglądarki lub schowka. W Ustawieniach każdego włączysz lub wyłączysz osobno. Domyślnie: wszystkie włączone.",
+    tipReact: "Co robi BaitGuard, gdy program dotknie przynęty. Zamrożenie jest najbezpieczniejsze: program staje, a ty decydujesz.",
+    tipScan: "Microsoft Defender sprawdza cały komputer, ale tylko gdy z niego nie korzystasz.",
+    onlyBaits: "Usuń tylko przynęty",
+    baitsGone: "Przynęty usunięte. BaitGuard dalej chroni cię pozostałymi zabezpieczeniami. Przywrócisz je w karcie „Przynęty”.",
+    addAllowed: "Dodaj program",
+    e_unsigned: "Zawsze zezwalać można tylko na zweryfikowane (podpisane cyfrowo) programy. Niepodpisane programy dla bezpieczeństwa nadal są zamrażane.",
+    tip_guard_stores: "Wykrywa, gdy nieznany program czyta prawdziwe hasła lub ciasteczka twoich przeglądarek, Discorda, Steama lub Robloxa. Same te aplikacje nadal mogą je czytać.",
+    tip_guard_clipboard: "Złośliwy program po cichu podmienia skopiowany adres krypto lub IBAN na własny, żeby twoje pieniądze trafiły do złodzieja. BaitGuard wykrywa podmianę i zamraża program.",
+    tip_guard_autostart: "Złośliwe programy często dodają się do autostartu, by działać po każdym restarcie, albo zmieniają plik hosts, by przekierować strony. BaitGuard to zgłasza i każe Defenderowi sprawdzić plik.",
+    tip_guard_dns: "Złodzieje danych często wysyłają łup przez Telegram, webhooki Discorda lub serwisy do przesyłania plików. BaitGuard zauważa, gdy nieznany program łączy się z takimi adresami. Wymaga Sysmona.",
+    tip_guard_powershell: "PowerShell to narzędzie Windows, którym atakujący bez własnego pliku odczytują i wysyłają hasła. BaitGuard zatrzymuje skrypty, które robią obie rzeczy naraz.",
+    tip_guard_ransom: "Ransomware szyfruje twoje dokumenty i żąda okupu. Gdy nieznany program usuwa lub zmienia wiele dokumentów w kilka sekund, BaitGuard go zamraża. Wymaga Sysmona.",
+    tip_quarantine: "Zamknięty złośliwy program trafia do zablokowanego folderu, żeby nie mógł znowu się uruchomić. Jedno kliknięcie go przywraca. Windows i Program Files nigdy nie są przenoszone.",
+    tip_block_internet: "Zamrożone programy tracą też dostęp do internetu (Zapora Windows). Dzięki temu nic skradzionego nie zostanie wysłane, nawet gdy ktoś je odmrozi.",
+    tAccess: "Dostępy", tBaits: "Przynęty", tSettings: "Ustawienia",
+    cTime: "Czas", cProg: "Program", cObj: "Cel", cWhat: "Co", cAct: "Akcja", cReact: "Reakcja",
+    none: "Jeszcze brak dostępów – wszystko spokojnie.",
+    resume: "Wznów", kill: "Zakończ", test: "Uruchom test", scan: "Skanuj PC", log: "Dziennik",
+    reset: "Resetuj alarm", unblock: "Zdejmij blokady Internetu", update: "Aktualizuj", remove: "Usuń przynęty",
+    confirmRemove: "Usunąć wszystkie przynęty i zamknąć BaitGuard?", confirmUpdate: "Zaktualizować BaitGuard teraz?\nProgram na chwilę się zrestartuje.",
+    sReact: "Gdy program dotknie przynęty lub zaatakuje BaitGuard",
+    freeze: "Zamroź (zalecane)", killR: "Zakończ od razu", warn: "Tylko ostrzeż (niebezpieczne)",
+    freezeH: "Program zostaje wstrzymany, potem decydujesz.", killH: "Program zostaje zakończony bez pytania.", warnH: "Nic nie jest wstrzymywane – dostajesz tylko komunikat.",
+    block_internet: "Dodatkowo odetnij zamrożony program od Internetu",
+    sGuards: "Strażnicy",
+    guard_stores: "Prawdziwe magazyny haseł/ciasteczek (przeglądarki, Discord, Steam, Roblox …)",
+    guard_clipboard: "Schowek (skopiowany adres krypto/IBAN zostaje podmieniony)",
+    guard_autostart: "Nowe wpisy autostartu i plik hosts",
+    guard_dns: "Połączenia do uploadów Telegram/Discord itp. (wymaga Sysmon)",
+    guard_powershell: "Skrypty PowerShell kradnące hasła",
+    sScan: "Pełne skanowanie Defender w bezczynności", full_scan: "Automatycznie, gdy PC jest nieużywany przez 15 min (nigdy podczas gry)",
+    every: "Co", days: "dni",
+    sReport: "Raport i dziennik", weekly_report: "Raport tygodniowy (powiadomienie w prawym dolnym rogu)",
+    log_info: "Zapisuj nieszkodliwe informacje (np. „Discord czyta Discord (dozwolone)”)",
+    save: "Zapisz", saved: "Zapisano ✓",
+    fFrozen: "ZAMROŻONO", fWarn: "OSTRZEŻENIE", fInfo: "INFO",
+    target: "Cel", path: "Ścieżka", action: "Akcja", rtime: "Czas reakcji",
+    adviceProc: "Żaden normalny program nie dotyka tego pliku. Jeśli to nie ty, zakończ program i przeskanuj PC.",
+    adviceAlarm: "Jeśli to nie ty: kliknij „Skanuj PC” w oknie głównym.",
+    killBtn: "Zakończ program", resumeBtn: "To byłem ja – wznów", unknown: "Nieznany",
+    allow: "Zawsze zezwalaj", allowedNow: "dozwolone ✓", sAllowed: "Zawsze dozwolone programy", noneAllowed: "Jeszcze brak. Przy ostrzeżeniach o zweryfikowanych aplikacjach pojawia się „Zawsze zezwalaj”.",
+    tQuar: "Kwarantanna", noQuar: "Pusto – nic nie zamknięto.", restore: "Przywróć", del: "Usuń na zawsze",
+    confirmRestore: "Na pewno przywrócić plik? Należy do programu, który dotknął przynęty.",
+    confirmDel: "Usunąć plik na zawsze? Tego nie można cofnąć.",
+    quarantine: "Przenoś zakończone programy do kwarantanny (nigdy Windows/Program Files)",
+    guard_ransom: "Zachowanie ransomware: wiele dokumentów zmienionych/usuniętych w kilka sekund (wymaga Sysmon)",
+    updateTo: "Aktualizuj do ", version: "Wersja ",
+    unallow: "Usuń", allowHint: "Dotyczy tylko tego konkretnego pliku. Po aktualizacji programu ostrzeżenie wróci raz.",
+    newBait: "Nowa przynęta", create: "Wybierz folder i utwórz", fileName: "Nazwa pliku", move: "Przenieś", delBait: "Usuń",
+    fixed: "stałe miejsce", fixedTip: "Leży tam, gdzie złodzieje danych szukają portfeli i haseł przeglądarki – można tylko usunąć.",
+    confirmBaitDel: "Usunąć tę przynętę? To miejsce nie będzie już chronione.",
+    baitHint: "Dobre miejsca: Pulpit, Dokumenty, Pobrane. Nie w OneDrive (synchronizacja wywołuje alarm). Rozszerzenia: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Przywróć usunięte standardowe przynęty",
+    k_passwords: "Lista haseł", k_codes: "Kody zapasowe 2FA", k_seed: "Seed portfela", k_bank: "Wyciąg bankowy", k_keepass: "Baza KeePass", k_wallet: "Portfel Bitcoin",
+    e_name: "Niedozwolona nazwa pliku. Dozwolone np. .txt, .csv, .kdbx, .dat, .json, .key – bez obrazów, PDF i plików Office.",
+    e_folder: "Tylko foldery w twoim folderze użytkownika (np. Pulpit, Dokumenty), nie OneDrive.",
+    e_exists: "Plik o tej nazwie już tam istnieje. BaitGuard nigdy nie nadpisuje prawdziwych plików.",
+    e_limit: "Najwyżej 30 własnych przynęt.", e_link: "Folder jest dowiązaniem (junction) – BaitGuard nic tam nie tworzy.",
+    e_gone: "Ta przynęta już nie istnieje.", e_fixed: "Ta przynęta zostaje na miejscu.", e_error: "Nie udało się – szczegóły w dzienniku.", cancel: "Anuluj", updating: "Trwa aktualizacja – BaitGuard za chwilę uruchomi się ponownie …", updDenied: "Aktualizacja anulowana – odrzucono monit systemu Windows. BaitGuard działa dalej bez zmian."
+  },
+  tr: {
+    sub: "Yem dosyalı antivirüs", active: "Koruma etkin", alarm: "Erişim algılandı",
+    baits: "Yemler", baitsD: "yerleştirildi ve kilitlendi", on: "etkin", missing: "yok",
+    sysmonOn: "Ham disk erişimi ve saldırılar algılanıyor", sysmonOff: "Ham disk erişimi algılanmıyor",
+    guards: "Bekçiler", guardsD: "açık",
+    tipBaits: "Yemler sahte dosyalardır (ör. bir parola listesi). Normal hiçbir program bunları açmaz. Dokunan şüpheli sayılır ve dondurulur.",
+    tipSysmon: "Sysmon, programların tam olarak ne yaptığını kaydeden ücretsiz bir Microsoft aracıdır. Olmadan BaitGuard daha az saldırı algılar (ör. fidye yazılımı).",
+    tipGuards: "Bekçiler tek tek koruma görevlileridir, ör. tarayıcı parolaları veya pano için. Ayarlar'dan her birini ayrı açıp kapatabilirsin. Varsayılan: hepsi açık.",
+    tipReact: "Bir program yemlere dokunduğunda BaitGuard'ın yaptığı. Dondurmak en güvenlisidir: program durur, karar sende.",
+    tipScan: "Microsoft Defender tüm bilgisayarı tarar, ama yalnızca sen kullanmazken.",
+    onlyBaits: "Yalnızca yemleri sil",
+    baitsGone: "Yemler silindi. BaitGuard diğer korumalarla seni korumaya devam ediyor. Geri getirmek için: „Yemler” sekmesi.",
+    addAllowed: "Program ekle",
+    e_unsigned: "Yalnızca doğrulanmış (dijital imzalı) programlara her zaman izin verilebilir. İmzasız programlar güvenlik için dondurulmaya devam eder.",
+    tip_guard_stores: "Bilinmeyen bir program tarayıcılarının, Discord, Steam veya Roblox'un gerçek şifrelerini ya da çerezlerini okuduğunda fark eder. Bu uygulamaların kendisi okumaya devam edebilir.",
+    tip_guard_clipboard: "Zararlı yazılım kopyaladığın kripto adresini veya IBAN'ı gizlice kendininkiyle değiştirir, paran hırsıza gider. BaitGuard değişimi fark eder ve programı dondurur.",
+    tip_guard_autostart: "Zararlı yazılımlar her yeniden başlatmada tekrar çalışmak için kendini otomatik başlatmaya ekler ya da siteleri yönlendirmek için hosts dosyasını değiştirir. BaitGuard bunu bildirir ve dosyayı Defender'a taratır.",
+    tip_guard_dns: "Veri hırsızları çaldıklarını genelde Telegram, Discord webhook'ları ya da dosya yükleme siteleriyle gönderir. BaitGuard, bilinmeyen bir program bu adreslere bağlandığında fark eder. Sysmon gerekir.",
+    tip_guard_powershell: "PowerShell, saldırganların kendi dosyası olmadan şifreleri okuyup göndermek için kullandığı bir Windows aracıdır. BaitGuard ikisini birden yapan betikleri durdurur.",
+    tip_guard_ransom: "Fidye yazılımı belgelerini şifreler ve para ister. Bilinmeyen bir program birkaç saniyede çok sayıda belgeyi silerse veya değiştirirse BaitGuard onu dondurur. Sysmon gerekir.",
+    tip_quarantine: "Kapatılan zararlı program tekrar başlayamasın diye kilitli bir klasöre taşınır. Tek tıkla geri gelir. Windows ve Program Files asla taşınmaz.",
+    tip_block_internet: "Dondurulan programların internet erişimi de kesilir (Windows Güvenlik Duvarı). Böylece biri onları çözse bile çalınan hiçbir şey gönderilemez.",
+    tAccess: "Erişimler", tBaits: "Yemler", tSettings: "Ayarlar",
+    cTime: "Saat", cProg: "Program", cObj: "Hedef", cWhat: "Ne", cAct: "Eylem", cReact: "Tepki",
+    none: "Henüz erişim yok – her şey sakin.",
+    resume: "Devam ettir", kill: "Sonlandır", test: "Testi başlat", scan: "PC'yi tara", log: "Günlük",
+    reset: "Alarmı sıfırla", unblock: "İnternet engellerini kaldır", update: "Güncelle", remove: "Yemleri kaldır",
+    confirmRemove: "Tüm yemler silinsin ve BaitGuard kapatılsın mı?", confirmUpdate: "BaitGuard şimdi güncellensin mi?\nKısa süreliğine yeniden başlar.",
+    sReact: "Bir program bir yeme dokunduğunda veya BaitGuard'a saldırdığında",
+    freeze: "Dondur (önerilen)", killR: "Hemen sonlandır", warn: "Yalnızca uyar (güvensiz)",
+    freezeH: "Program duraklatılır, sonra sen karar verirsin.", killH: "Program sormadan sonlandırılır.", warnH: "Hiçbir şey duraklatılmaz – yalnızca bir mesaj alırsın.",
+    block_internet: "Dondurulan programın internetini de kes",
+    sGuards: "Bekçiler",
+    guard_stores: "Gerçek şifre/çerez depoları (tarayıcılar, Discord, Steam, Roblox …)",
+    guard_clipboard: "Pano (kopyalanan kripto adresi/IBAN değiştirilir)",
+    guard_autostart: "Yeni otomatik başlatma kayıtları ve hosts dosyası",
+    guard_dns: "Telegram/Discord yüklemelerine bağlantılar vb. (Sysmon gerekir)",
+    guard_powershell: "Şifre çalan PowerShell betikleri",
+    sScan: "Boştayken Defender tam tarama", full_scan: "PC 15 dk kullanılmadığında otomatik (oyun sırasında asla)",
+    every: "Her", days: "günde",
+    sReport: "Rapor ve günlük", weekly_report: "Haftalık özet (sağ altta bildirim)",
+    log_info: "Zararsız bilgileri kaydet (ör. “Discord, Discord'u okuyor (izinli)”)",
+    save: "Kaydet", saved: "Kaydedildi ✓",
+    fFrozen: "DONDURULDU", fWarn: "UYARI", fInfo: "BİLGİ",
+    target: "Hedef", path: "Yol", action: "Eylem", rtime: "Tepki süresi",
+    adviceProc: "Hiçbir normal program bu dosyaya dokunmaz. Sen değilsen programı sonlandır ve PC'yi tara.",
+    adviceAlarm: "Sen değilsen: ana penceredeki “PC'yi tara” düğmesine tıkla.",
+    killBtn: "Programı sonlandır", resumeBtn: "Bendim – devam ettir", unknown: "Bilinmiyor",
+    allow: "Her zaman izin ver", allowedNow: "izin verildi ✓", sAllowed: "Her zaman izin verilen programlar", noneAllowed: "Henüz yok. Doğrulanmış uygulama uyarılarında “Her zaman izin ver” görünür.",
+    tQuar: "Karantina", noQuar: "Boş – hiçbir şey kilitlenmedi.", restore: "Geri yükle", del: "Kalıcı olarak sil",
+    confirmRestore: "Dosya gerçekten geri konulsun mu? Bir yeme dokunan programa ait.",
+    confirmDel: "Dosya kalıcı olarak silinsin mi? Bu geri alınamaz.",
+    quarantine: "Sonlandırılan programları karantinaya taşı (asla Windows/Program Files)",
+    guard_ransom: "Fidye yazılımı davranışı: saniyeler içinde çok sayıda belge değiştirildi/silindi (Sysmon gerekir)",
+    updateTo: "Güncelle: ", version: "Sürüm ",
+    unallow: "Kaldır", allowHint: "Yalnızca bu dosya için geçerli. Program güncellenince uyarı bir kez daha gelir.",
+    newBait: "Yeni yem", create: "Klasör seç ve oluştur", fileName: "Dosya adı", move: "Taşı", delBait: "Sil",
+    fixed: "sabit yer", fixedTip: "Veri hırsızlarının cüzdan ve tarayıcı şifresi aradığı yerde durur – yalnızca silinebilir.",
+    confirmBaitDel: "Bu yem silinsin mi? Bu yeri artık korumaz.",
+    baitHint: "İyi yerler: Masaüstü, Belgeler, İndirilenler. OneDrive'da değil (eşitleme alarm verir). Uzantılar: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Silinen standart yemleri geri getir",
+    k_passwords: "Şifre listesi", k_codes: "2FA yedek kodları", k_seed: "Cüzdan seed'i", k_bank: "Hesap dökümü", k_keepass: "KeePass veritabanı", k_wallet: "Bitcoin cüzdanı",
+    e_name: "Dosya adına izin verilmiyor. İzin verilenler ör. .txt, .csv, .kdbx, .dat, .json, .key – resim, PDF veya Office dosyası yok.",
+    e_folder: "Yalnızca kullanıcı klasörünün içindeki klasörler (ör. Masaüstü, Belgeler), OneDrive değil.",
+    e_exists: "Orada bu adda bir dosya zaten var. BaitGuard gerçek dosyaların üzerine asla yazmaz.",
+    e_limit: "En fazla 30 kendi yemin.", e_link: "Klasör bir bağlantı (junction) – BaitGuard orada hiçbir şey oluşturmaz.",
+    e_gone: "Bu yem artık yok.", e_fixed: "Bu yem yerinde kalır.", e_error: "Olmadı – ayrıntılar günlükte.", cancel: "İptal", updating: "Güncelleniyor – BaitGuard birazdan yeniden başlayacak …", updDenied: "Güncelleme iptal edildi – Windows istemi reddedildi. BaitGuard değişmeden çalışmaya devam ediyor."
+  },
+  ru: {
+    sub: "Антивирус-приманка", active: "Защита активна", alarm: "Обнаружен доступ",
+    baits: "Приманки", baitsD: "размещены и заблокированы", on: "активен", missing: "нет",
+    sysmonOn: "Прямой доступ к диску и атаки распознаются", sysmonOff: "Прямой доступ к диску не распознаётся",
+    guards: "Стражи", guardsD: "включено",
+    tipBaits: "Приманки – это поддельные файлы (например, список паролей). Обычные программы их не открывают. Кто их тронул, тот подозрителен и замораживается.",
+    tipSysmon: "Sysmon – бесплатная программа Microsoft, которая подробно записывает действия программ. Без неё BaitGuard замечает меньше атак (например, шифровальщиков).",
+    tipGuards: "Стражи – отдельные защитные функции, например для паролей браузера или буфера обмена. В настройках каждую можно включить или выключить. По умолчанию все включены.",
+    tipReact: "Что делает BaitGuard, когда программа трогает приманку. Заморозка – самый безопасный вариант: программа останавливается, решаете вы.",
+    tipScan: "Microsoft Defender проверяет весь компьютер, но только пока вы им не пользуетесь.",
+    onlyBaits: "Удалить только приманки",
+    baitsGone: "Приманки удалены. BaitGuard продолжает защищать вас другими функциями. Вернуть их можно на вкладке «Приманки».",
+    addAllowed: "Добавить программу",
+    e_unsigned: "Всегда разрешать можно только проверенные (с цифровой подписью) программы. Программы без подписи по-прежнему замораживаются ради безопасности.",
+    tip_guard_stores: "Замечает, когда неизвестная программа читает настоящие пароли или cookie ваших браузеров, Discord, Steam или Roblox. Сами эти приложения по-прежнему могут их читать.",
+    tip_guard_clipboard: "Вредоносная программа тайно подменяет скопированный криптоадрес или IBAN своим, чтобы ваши деньги ушли вору. BaitGuard замечает подмену и замораживает программу.",
+    tip_guard_autostart: "Вредоносные программы часто добавляют себя в автозагрузку, чтобы снова запускаться после перезагрузки, или меняют файл hosts, чтобы перенаправлять сайты. BaitGuard сообщает об этом и просит Defender проверить файл.",
+    tip_guard_dns: "Похитители данных часто отправляют добычу через Telegram, вебхуки Discord или файлообменники. BaitGuard замечает, когда неизвестная программа обращается к таким адресам. Нужен Sysmon.",
+    tip_guard_powershell: "PowerShell — инструмент Windows, которым злоумышленники без собственного файла читают и отправляют пароли. BaitGuard останавливает скрипты, которые делают и то и другое сразу.",
+    tip_guard_ransom: "Программа-вымогатель шифрует ваши документы и требует выкуп. Если неизвестная программа за секунды удаляет или меняет много документов, BaitGuard её замораживает. Нужен Sysmon.",
+    tip_quarantine: "Закрытая вредоносная программа переносится в заблокированную папку, чтобы не запуститься снова. Один щелчок возвращает её. Windows и Program Files никогда не переносятся.",
+    tip_block_internet: "Замороженные программы также теряют доступ в интернет (брандмауэр Windows). Так ничего украденного не уйдёт, даже если кто-то их разморозит.",
+    tAccess: "Доступы", tBaits: "Приманки", tSettings: "Настройки",
+    cTime: "Время", cProg: "Программа", cObj: "Цель", cWhat: "Что", cAct: "Действие", cReact: "Реакция",
+    none: "Доступов пока нет – всё спокойно.",
+    resume: "Продолжить", kill: "Завершить", test: "Запустить тест", scan: "Проверить ПК", log: "Журнал",
+    reset: "Сбросить тревогу", unblock: "Снять блокировки интернета", update: "Обновить", remove: "Удалить приманки",
+    confirmRemove: "Удалить все приманки и закрыть BaitGuard?", confirmUpdate: "Обновить BaitGuard сейчас?\nПрограмма ненадолго перезапустится.",
+    sReact: "Когда программа трогает приманку или атакует BaitGuard",
+    freeze: "Заморозить (рекомендуется)", killR: "Сразу завершить", warn: "Только предупредить (небезопасно)",
+    freezeH: "Программа приостанавливается, решаешь ты.", killH: "Программа завершается без вопросов.", warnH: "Ничего не приостанавливается – только сообщение.",
+    block_internet: "Также отключить замороженную программу от интернета",
+    sGuards: "Стражи",
+    guard_stores: "Настоящие хранилища паролей/cookie (браузеры, Discord, Steam, Roblox …)",
+    guard_clipboard: "Буфер обмена (скопированный крипто-адрес/IBAN подменяется)",
+    guard_autostart: "Новые записи автозапуска и файл hosts",
+    guard_dns: "Подключения к загрузкам Telegram/Discord и т. п. (нужен Sysmon)",
+    guard_powershell: "Скрипты PowerShell, крадущие пароли",
+    sScan: "Полная проверка Defender в простое", full_scan: "Автоматически, когда ПК не используется 15 мин (никогда во время игры)",
+    every: "Каждые", days: "дней",
+    sReport: "Отчёт и журнал", weekly_report: "Недельный отчёт (уведомление справа внизу)",
+    log_info: "Записывать безобидные события (напр. «Discord читает Discord (разрешено)»)",
+    save: "Сохранить", saved: "Сохранено ✓",
+    fFrozen: "ЗАМОРОЖЕНО", fWarn: "ПРЕДУПРЕЖДЕНИЕ", fInfo: "ИНФО",
+    target: "Цель", path: "Путь", action: "Действие", rtime: "Время реакции",
+    adviceProc: "Ни одна обычная программа не трогает этот файл. Если это был не ты, заверши программу и проверь ПК.",
+    adviceAlarm: "Если это был не ты: нажми «Проверить ПК» в главном окне.",
+    killBtn: "Завершить программу", resumeBtn: "Это был я – продолжить", unknown: "Неизвестно",
+    allow: "Всегда разрешать", allowedNow: "разрешено ✓", sAllowed: "Всегда разрешённые программы", noneAllowed: "Пока нет. В предупреждениях о проверенных приложениях появляется «Всегда разрешать».",
+    tQuar: "Карантин", noQuar: "Пусто – ничего не изолировано.", restore: "Восстановить", del: "Удалить навсегда",
+    confirmRestore: "Точно вернуть файл? Он принадлежит программе, которая тронула приманку.",
+    confirmDel: "Удалить файл навсегда? Это нельзя отменить.",
+    quarantine: "Перемещать завершённые программы в карантин (никогда Windows/Program Files)",
+    guard_ransom: "Поведение шифровальщика: много документов изменено/удалено за секунды (нужен Sysmon)",
+    updateTo: "Обновить до ", version: "Версия ",
+    unallow: "Удалить", allowHint: "Действует только для этого файла. После обновления программы предупреждение появится ещё раз.",
+    newBait: "Новая приманка", create: "Выбрать папку и создать", fileName: "Имя файла", move: "Переместить", delBait: "Удалить",
+    fixed: "фиксированное место", fixedTip: "Лежит там, где воры данных ищут кошельки и пароли браузера – можно только удалить.",
+    confirmBaitDel: "Удалить эту приманку? Это место больше не будет защищено.",
+    baitHint: "Хорошие места: Рабочий стол, Документы, Загрузки. Не в OneDrive (синхронизация вызывает тревогу). Расширения: .txt .csv .kdbx .dat .json .key …",
+    restoreDefaults: "Вернуть удалённые стандартные приманки",
+    k_passwords: "Список паролей", k_codes: "Резервные коды 2FA", k_seed: "Seed кошелька", k_bank: "Банковская выписка", k_keepass: "База KeePass", k_wallet: "Bitcoin-кошелёк",
+    e_name: "Недопустимое имя файла. Допустимо, напр., .txt, .csv, .kdbx, .dat, .json, .key – без картинок, PDF и файлов Office.",
+    e_folder: "Только папки внутри твоей папки пользователя (напр. Рабочий стол, Документы), не OneDrive.",
+    e_exists: "Там уже есть файл с таким именем. BaitGuard никогда не перезаписывает настоящие файлы.",
+    e_limit: "Не больше 30 своих приманок.", e_link: "Папка – это ссылка (junction), BaitGuard там ничего не создаёт.",
+    e_gone: "Этой приманки больше нет.", e_fixed: "Эта приманка остаётся на месте.", e_error: "Не получилось – подробности в журнале.", cancel: "Отмена", updating: "Идёт обновление – BaitGuard скоро перезапустится …", updDenied: "Обновление отменено – запрос Windows был отклонён. BaitGuard продолжает работать без изменений."
+  }
+};
+// Sprachen im Auswahlmenue; fehlende Texte einer Sprache kommen englisch
+// Immer englisch beschriftet: erkennt "Auto" die Sprache falsch, findet man den Umschalter trotzdem
+const LANG_NAMES = [["auto", "Auto (Windows language)"], ["de", "German (Deutsch)"], ["en", "English"], ["es", "Spanish (Español)"],
+  ["fr", "French (Français)"], ["it", "Italian (Italiano)"], ["nl", "Dutch (Nederlands)"], ["pt", "Portuguese (Português)"],
+  ["pl", "Polish (Polski)"], ["tr", "Turkish (Türkçe)"], ["ru", "Russian (Русский)"]];
+const GUARDS = ["guard_stores", "guard_clipboard", "guard_autostart", "guard_dns", "guard_powershell", "guard_ransom"];
+let upd = null, L = T.de, api = null, lastId = 0, frozen = new Set(), settings = null, draft = null;
+const rowsEl = { tbody: null, empty: null };
+
+function info(key) {
+  const i = el("span", "qi", "i"); i.tabIndex = 0; i.setAttribute("role", "note");
+  i.append(el("span", "tip", L[key])); return i;
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+function dialog(text, withCancel, extra) {  // Promise: true = OK, "extra" = Zusatz-Knopf, false = Abbrechen
+  return new Promise(done => {
+    const back = el("div", "modal-back"), box = el("div", "glass modal"), bar = el("div", "modal-bar");
+    box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true");
+    const key = e => { if (e.key === "Escape") { e.preventDefault(); close(false); } };
+    const close = v => { document.removeEventListener("keydown", key, true); back.remove(); done(v); };
+    if (withCancel) bar.append(btn(L.cancel, "ghost", () => close(false)));
+    if (extra) bar.append(btn(extra, "ghost", () => close("extra")));
+    const ok = btn(L.ok || "OK", "green", () => close(true)); bar.append(ok);
+    box.append(el("p", "", text), bar); back.append(box); document.body.append(back);
+    document.addEventListener("keydown", key, true); ok.focus();
+  });
+}
+const ask = t => dialog(t, true), say = t => dialog(String(t), false);
+async function runUpdate() {  // BaitGuard wird dabei beendet und neu gestartet: die Karte bleibt bis dahin stehen
+  const back = el("div", "modal-back"), box = el("div", "glass modal busy");
+  box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
+  box.append(el("span", "spin"), el("p", "", L.updating)); back.append(box); document.body.append(back);
+  const done = () => back.remove();
+  const timer = setTimeout(done, 120000);  // hat das Update nicht neu gestartet: Fenster wieder bedienbar
+  let e = "";
+  try { e = await api.run_update(); } catch (x) { e = String(x); }
+  if (e) { clearTimeout(timer); done(); say(e === "denied" ? L.updDenied : e); }
+}
+function btn(text, cls, fn) { const b = el("button", "btn " + (cls || ""), text); b.onclick = fn; return b; }
+function shield() {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 64 64"); s.setAttribute("class", "logo");
+  s.innerHTML = '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cf3b6"/><stop offset="1" stop-color="#2bb673"/></linearGradient>'
+    + '<linearGradient id="r" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8a95"/><stop offset="1" stop-color="#e5283c"/></linearGradient></defs>'
+    + '<path id="sp" d="M32 4l26 10-4 26-22 20-22-20-4-26z" fill="url(#g)"/><path id="sm" d="M20 32l9 9 16-18" stroke="#0b1a12" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    + '<path d="M32 4l26 10-1 7C44 14 22 14 8 22L6 14z" fill="rgba(255,255,255,.28)"/>';
+  return s;
+}
+
+/* ---------------------------------------------------------------- Hauptfenster */
+function buildMain(st) {
+  const app = document.getElementById("app");
+  const head = el("header", "glass");
+  head.append(shield());
+  const tt = el("div"); tt.append(el("div", "title", "BaitGuard"), el("div", "sub", L.sub + " · " + L.version + st.version)); head.append(tt, el("div", "spacer"));
+  // Eigenes Menue im Glas-Stil (das Windows-Auswahlfeld laesst sich nicht einfaerben); Namen immer englisch
+  const dd = el("div", "dd");
+  const cur = LANG_NAMES.find(([k]) => k === st.settings.language) || LANG_NAMES[0];
+  const langs = el("button", "langs", cur[1]); langs.title = "Language"; langs.setAttribute("aria-label", "Language");
+  langs.setAttribute("aria-haspopup", "listbox"); langs.setAttribute("aria-expanded", "false");
+  const menu = el("div", "ddmenu"); menu.setAttribute("role", "listbox");
+  const close = () => { menu.classList.remove("open"); langs.setAttribute("aria-expanded", "false"); document.removeEventListener("mousedown", outside, true); };
+  const outside = e => { if (!dd.contains(e.target)) close(); };
+  LANG_NAMES.forEach(([k, label]) => {
+    const on = k === cur[0];
+    const o = el("button", on ? "opt on" : "opt", label); o.setAttribute("role", "option"); o.setAttribute("aria-selected", on); o.dataset.k = k;
+    o.onclick = async () => { close(); if (!on) { await api.set_language(k); rebuild(); } };
+    menu.append(o);
+  });
+  langs.onclick = () => {
+    if (menu.classList.toggle("open")) { langs.setAttribute("aria-expanded", "true"); document.addEventListener("mousedown", outside, true); }
+    else close();
+  };
+  dd.onkeydown = e => { if (e.key === "Escape") { close(); langs.focus(); } };
+  dd.append(langs, menu);
+  head.append(dd);
+  const pill = el("div", "pill"); pill.append(el("span", "dot"), el("span", "", L.active)); pill.id = "pill"; head.append(pill);
+
+  const stats = el("div", "stats");
+  const s1 = el("div", "glass stat"); s1.append(el("div", "k", L.baits), Object.assign(el("div", "v ok", st.baits.length), { id: "baitCount" }), el("div", "d", L.baitsD));
+  const s2 = el("div", "glass stat"); s2.append(el("div", "k", L.sysmon), el("div", "v " + (st.sysmon ? "ok" : "off"), st.sysmon ? L.on : L.missing), el("div", "d", st.sysmon ? L.sysmonOn : L.sysmonOff));
+  const s3 = el("div", "glass stat"); const gv = el("div", "v ok"); gv.id = "guards"; s3.append(el("div", "k", L.guards), gv, el("div", "d", L.guardsD));
+  s1.firstChild.append(info("tipBaits")); s2.firstChild.append(info("tipSysmon")); s3.firstChild.append(info("tipGuards"));
+  stats.append(s1, s2, s3);
+
+  const main = el("main", "glass");
+  const tabs = el("div", "tabs");
+  const views = {};
+  [["access", L.tAccess], ["baits", L.tBaits], ["quar", L.tQuar], ["settings", L.tSettings]].forEach(([k, label], i) => {
+    const t = el("button", "tab" + (i ? "" : " on"), label);
+    t.onclick = () => { tabs.querySelectorAll(".tab").forEach(x => x.classList.remove("on")); t.classList.add("on");
+      Object.values(views).forEach(v => v.classList.remove("on")); views[k].classList.add("on");
+      if (k === "settings") renderSettings(views.settings);
+      if (k === "quar") renderQuar(views.quar);
+      if (k === "baits") renderBaits(views.baits); };
+    tabs.append(t);
+    views[k] = el("div", "view" + (i ? "" : " on"));
+  });
+  // Zugriffe
+  const table = el("table"); const thr = el("tr");
+  [L.cTime, L.cProg, L.cPid, L.cObj, L.cWhat, L.cAct, L.cReact, ""].forEach(h => thr.append(el("th", "", h)));
+  const thead = el("thead"); thead.append(thr); rowsEl.tbody = el("tbody"); table.append(thead, rowsEl.tbody);
+  rowsEl.empty = el("div", "empty", L.none);
+  views.access.append(table, rowsEl.empty);
+  // Koeder
+  main.append(tabs, views.access, views.baits, views.quar, views.settings);
+
+  const foot = el("footer", "glass");
+  foot.append(
+    btn(L.test, "", () => api.run_test()),
+    btn(L.scan, "", () => api.scan_pc()),
+    btn(L.log, "", () => api.open_log()),
+    btn(L.reset, "", () => api.reset_alarm()),
+    btn(L.unblock, "", () => api.unblock_all()),
+    el("div", "spacer"),
+    upd = btn(L.update, "green", async () => { if (await ask(L.confirmUpdate)) runUpdate(); }),
+    btn(L.remove, "ghost", async () => {
+      const v = await dialog(L.confirmRemove, true, L.onlyBaits);
+      if (v === true) api.remove_all();
+      else if (v === "extra" && !baitErr(await api.delete_all_baits())) { say(L.baitsGone); refresh(); }
+    })
+  );
+  app.append(head, stats, main, foot);
+}
+
+function addRow(r) {
+  const tr = el("tr", r.frozen ? "frozen" : (r.alarm ? "" : "info"));
+  tr.dataset.pid = r.pid;
+  [r.time, r.prog, r.pid || "–", r.obj, r.what].forEach(v => tr.append(el("td", "", v)));
+  const act = el("td", "act", r.action); act.title = r.action; tr.append(act);
+  tr.append(el("td", "", r.reaction == null ? "–" : r.reaction.toFixed(2) + " s"));
+  const tools = el("td", "tools"); tr.append(tools);
+  if (r.frozen) {
+    const m = el("span", "mini");
+    m.append(btn(L.resume, "sm", () => act2("resume", r.pid)), btn(L.kill, "sm red", () => act2("kill", r.pid)));
+    tools.append(m);
+  } else if (r.allowable) {
+    const b = btn(L.allow, "sm", async () => { const e = await api.allow(r.id); if (e) { say(e); return; } b.replaceWith(el("span", "ok", L.allowedNow)); });
+    tools.append(b);
+  }
+  tr.children[3].title = r.object || ""; tr.children[1].title = r.process || "";
+  rowsEl.tbody.prepend(tr);
+  rowsEl.empty.style.display = "none";
+}
+async function act2(what, pid) {
+  const err = what === "resume" ? await api.resume(pid) : await api.kill(pid);
+  if (err) say(err);
+  refresh();
+}
+function applyFrozen() {
+  rowsEl.tbody.querySelectorAll("tr.frozen").forEach(tr => {
+    const live = frozen.has(Number(tr.dataset.pid));
+    const tools = tr.lastChild.firstChild;
+    if (tools) tools.style.display = live ? "" : "none";
+  });
+}
+
+/* ---------------------------------------------------------------- Einstellungen */
+function renderSettings(v) {
+  draft = Object.assign({}, settings);
+  v.textContent = "";
+  const box = el("div", "set");
+  const h3r = el("h3", "", L.sReact); h3r.append(info("tipReact")); box.append(h3r);
+  const seg = el("div", "seg"); const hint = el("div", "hint");
+  [["freeze", L.freeze, L.freezeH], ["kill", L.killR, L.killH], ["warn", L.warn, L.warnH]].forEach(([k, label, h]) => {
+    const b = el("button", (draft.reaction === k ? "on" : "") + (k === "warn" ? " warn" : ""), label);
+    b.onclick = () => { draft.reaction = k; seg.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); hint.textContent = h; };
+    if (draft.reaction === k) hint.textContent = h;
+    seg.append(b);
+  });
+  box.append(seg, hint);
+  const bi = toggle("block_internet"); bi.style.marginTop = "10px"; box.append(bi);
+  const h3g = el("h3", "", L.sGuards); h3g.append(info("tipGuards")); box.append(h3g); GUARDS.forEach(k => box.append(toggle(k)));
+  box.append(toggle("quarantine"));
+  const h3s = el("h3", "", L.sScan); h3s.append(info("tipScan")); box.append(h3s, toggle("full_scan"));
+  const dr = el("div", "row"); dr.style.cursor = "default"; dr.append(el("span", "", L.every));
+  const ds = el("div", "seg");
+  [7, 14, 30].forEach(d => { const b = el("button", draft.full_scan_days === d ? "on" : "", d + " " + L.days);
+    b.onclick = () => { draft.full_scan_days = d; ds.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); };
+    ds.append(b); });
+  dr.append(ds); box.append(dr);
+  box.append(el("h3", "", L.sReport), toggle("weekly_report"), toggle("log_info"));
+  box.append(el("h3", "", L.sAllowed)); const al = el("div"); box.append(al, el("div", "hint", L.allowHint)); loadAllowed(al);
+  const add = btn(L.addAllowed, "sm", async () => { if (!baitErr(await api.add_allowed())) loadAllowed(al); }); add.style.marginTop = "8px"; box.append(add);
+  const bar = el("div", "save-bar"); const ok = el("span", "saved", L.saved);
+  bar.append(btn(L.save, "green", async () => {
+    const err = await api.save_settings(draft);
+    if (err) { say(err); return; }
+    settings = Object.assign({}, draft); updGuards();
+    ok.classList.add("show"); setTimeout(() => ok.classList.remove("show"), 1800);
+  }), ok);
+  box.append(bar);
+  v.append(box);
+}
+async function renderQuar(v) {
+  const list = await api.quarantine();
+  v.textContent = "";
+  if (!list.length) { v.append(el("div", "empty", L.noQuar)); return; }
+  list.forEach(q => {
+    const r = el("div", "row"); r.style.cursor = "default";
+    const t = el("span"); t.append(el("div", "", q.path), el("div", "hint", q.time.replace("T", " ")));
+    t.firstChild.style.fontFamily = "Consolas, monospace"; t.firstChild.style.fontSize = "12px";
+    r.append(t,
+      btn(L.restore, "sm", async () => { if (!await ask(L.confirmRestore)) return; const e = await api.restore(q.id); if (e) say(e); renderQuar(v); }),
+      btn(L.del, "sm ghost", async () => { if (!await ask(L.confirmDel)) return; const e = await api.delete_quarantined(q.id); if (e) say(e); renderQuar(v); }));
+    v.append(r);
+  });
+}
+/* ---------------------------------------------------------------- Koeder */
+function baitErr(e) {  // true = Fehler (Abbruch im Ordner-Dialog zeigt nichts)
+  if (!e) return false;
+  if (e !== "cancel") say(L["e_" + e] || e);
+  return true;
+}
+async function renderBaits(v) {
+  const d = await api.bait_list();
+  v.textContent = "";
+  const box = el("div", "set");
+  box.append(el("h3", "", L.newBait));
+  const nb = el("div", "row newbait"); nb.style.cursor = "default";
+  const kind = el("select", "langs"); kind.setAttribute("aria-label", L.newBait);
+  Object.keys(d.kinds).forEach(k => { const o = el("option", "", L["k_" + k] || k); o.value = k; kind.append(o); });
+  const name = el("input", "fname"); name.maxLength = 80; name.value = d.kinds[kind.value];
+  name.setAttribute("aria-label", L.fileName); name.title = L.fileName;
+  kind.onchange = () => { name.value = d.kinds[kind.value]; };
+  nb.append(kind, name, btn(L.create, "sm green", async () => {
+    if (!baitErr(await api.create_bait(kind.value, name.value))) renderBaits(v);
+  }));
+  box.append(nb, el("div", "hint", L.baitHint));
+  box.append(el("h3", "", L.tBaits + " (" + d.baits.length + ")"));
+  d.baits.forEach(b => {
+    const r = el("div", "row"); r.style.cursor = "default";
+    const t = el("span", "path", b.path); t.title = b.path;
+    const m = el("span", "mini");
+    if (b.movable) m.append(btn(L.move, "sm", async () => { if (!baitErr(await api.move_bait(b.path))) renderBaits(v); }));
+    else { const f = el("span", "hint", L.fixed); f.title = L.fixedTip; m.append(f); }
+    m.append(btn(L.delBait, "sm ghost", async () => {
+      if (await ask(L.confirmBaitDel) && !baitErr(await api.delete_bait(b.path))) renderBaits(v);
+    }));
+    r.append(t, m); box.append(r);
+  });
+  const rb = btn(L.restoreDefaults, "sm", async () => { if (!baitErr(await api.restore_baits())) renderBaits(v); });
+  rb.style.marginTop = "8px"; box.append(rb);
+  const cnt = document.getElementById("baitCount"); if (cnt) cnt.textContent = d.baits.length;
+  v.append(box);
+}
+async function loadAllowed(box) {
+  const list = await api.allowed();
+  box.textContent = "";
+  if (!list.length) { box.append(el("div", "hint", L.noneAllowed)); return; }
+  list.forEach(p => {
+    const r = el("div", "row"); r.style.cursor = "default"; const t = el("span", "", p); t.style.fontFamily = "Consolas, monospace"; t.style.fontSize = "12px";
+    r.append(t, btn(L.unallow, "sm ghost", async () => { const e = await api.unallow(p); if (e) say(e); loadAllowed(box); }));
+    box.append(r);
+  });
+}
+function toggle(key) {
+  const r = el("div", "row"); const sw = el("div", "switch" + (draft[key] ? " on" : ""));
+  const label = el("span", "", L[key]);
+  if (L["tip_" + key]) { const i = info("tip_" + key); i.onclick = e => e.stopPropagation(); label.append(i); }  // Klick aufs i schaltet nicht um
+  r.append(label, sw);
+  r.onclick = () => { draft[key] = !draft[key]; sw.classList.toggle("on", draft[key]); };
+  return r;
+}
+function updGuards() {
+  const g = document.getElementById("guards");
+  if (g && settings) g.textContent = GUARDS.filter(k => settings[k]).length + " / " + GUARDS.length;
+}
+
+/* ---------------------------------------------------------------- Abgleich mit Python */
+let generation = 0;
+async function refresh() {
+  const gen = generation, st = await api.state(lastId);
+  if (gen !== generation) return;  // inzwischen neu aufgebaut: Antwort ist veraltet
+  document.body.classList.toggle("alarm", st.alarm);
+  const pill = document.getElementById("pill");
+  const setText = (e, t) => { if (e && e.textContent !== t) e.textContent = t; };  // gleicher Text = kein Neuzeichnen
+  if (pill) setText(pill.lastChild, st.alarm ? L.alarm : L.active);
+  if (!settings) { settings = st.settings; updGuards(); }
+  st.rows.forEach(r => { addRow(r); lastId = Math.max(lastId, r.id); });
+  frozen = new Set(st.frozen); applyFrozen();
+  setText(upd, st.update ? L.updateTo + st.update : L.update);
+}
+
+/* ---------------------------------------------------------------- Meldungs-Fenster */
+async function buildAlert(id) {
+  const r = await api.alert(id);
+  const app = document.getElementById("app"); app.className = "alert";
+  if (!r) { api.close_alert(id); return; }
+  const kind = r.frozen ? "frozen" : (r.alarm ? "warn" : "info");
+  document.body.classList.toggle("alarm", kind !== "info");
+  const card = el("div", "glass card");
+  const badge = el("div", "badge " + kind); badge.append(el("b", "", kind === "frozen" ? L.fFrozen : kind === "warn" ? L.fWarn : L.fInfo));
+  card.append(badge);
+  if (r.pid) {
+    card.append(el("div", "head", (r.prog || L.unknown) + "  (PID " + r.pid + ")"), el("div", "", r.what));
+    const kv = el("div", "kv");
+    [[L.target, r.object], [L.path, r.process], [L.action, r.action]].concat(r.reaction == null ? [] : [[L.rtime, r.reaction.toFixed(2) + " s"]])
+      .forEach(([k, v]) => kv.append(el("b", "", k), el("span", "", v)));
+    card.append(kv, el("p", "", L.adviceProc));
+  } else {
+    card.append(el("div", "head", r.object), el("div", "", r.what));
+    if (r.alarm) card.append(el("p", "", L.adviceAlarm));
+  }
+  const bar = el("div", "bar");
+  if (r.frozen) bar.append(btn(L.killBtn, "red", async () => { await api.kill(r.pid); api.close_alert(id); }),
+                           btn(L.resumeBtn, "", async () => { await api.resume(r.pid); api.close_alert(id); }));
+  bar.append(el("div", "spacer"), btn(L.ok, "", () => api.close_alert(id)));
+  app.append(card, bar);
+  // Fenster auf die Texthoehe bringen (nach dem Layout, Schrift muss geladen sein)
+  requestAnimationFrame(() => requestAnimationFrame(() => api.fit_alert && api.fit_alert(id, Math.ceil(document.getElementById("tb").offsetHeight + app.getBoundingClientRect().height))));
+}
+
+let busy = false, ticking = false;
+async function rebuild() {  // Sprachwechsel: Fenster mit neuen Texten neu aufbauen
+  busy = true; generation++;
+  document.getElementById("app").textContent = ""; lastId = 0; settings = null; frozen = new Set();
+  try { await boot(); } finally { busy = false; }
+}
+function initTitlebar() {
+  const tb = document.getElementById("tb"), isAlert = !!window.BG_ALERT;
+  if (isAlert) tb.classList.add("small");
+  const ctl = w => api.window_ctl ? api.window_ctl(w) : Promise.resolve("norm");
+  const setMax = s => { document.getElementById("tb-max").textContent = s === "max" ? "\uE923" : "\uE922"; };
+  const hook = (id, f) => { const b = document.getElementById(id); b.onmousedown = e => e.stopPropagation(); b.onclick = f; };
+  hook("tb-min", () => ctl("min"));
+  hook("tb-max", async () => setMax(await ctl("max")));
+  hook("tb-close", () => isAlert ? api.close_alert(window.BG_ALERT) : ctl("close"));
+  if (!isAlert) {
+    tb.ondblclick = async e => { if (!e.target.closest("button")) setMax(await ctl("max")); };
+    window.addEventListener("resize", async () => setMax(await ctl("state")));
+  }
+}
+async function start() {
+  api = window.pywebview ? window.pywebview.api : window.DEMO_API;
+  initTitlebar();
+  await boot();
+  if (window.BG_ALERT || ticking) return;
+  ticking = true;
+  const tick = async () => { try { if (!busy && !document.hidden) await refresh(); } catch (e) {} setTimeout(tick, 700); };
+  setTimeout(tick, 700);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !busy) refresh().catch(() => {}); });
+}
+/* Hintergrund und Status-Punkt bewegen sich wie frueher per CSS (gleiche Bahn, gleiche ease-in-out-Kurve), aber mit
+   15 statt 60 Bildern pro Sekunde: jedes Bild zwingt WebView2, alle Glas-Unschaerfen neu zu rechnen (60/s = ein CPU-Kern).
+   Bei 26 s langsamer, stark weichgezeichneter Bewegung sieht man den Unterschied nicht. Versteckt: kein einziges Bild. */
+function easeInOut(x) {  // cubic-bezier(.42, 0, .58, 1), wie CSS "ease-in-out"
+  let t = x;
+  for (let i = 0; i < 8; i++) {
+    const c = 1 - t, err = 3 * c * c * t * .42 + 3 * c * t * t * .58 + t * t * t - x;
+    if (Math.abs(err) < 1e-6) break;
+    t -= err / (3 * c * c * .42 + 6 * c * t * .16 + 3 * t * t * .42);
+  }
+  t = Math.min(1, Math.max(0, t));
+  return 3 * (1 - t) * t * t + t * t * t;
+}
+function driftAt(sec) {  // 26 s hin und her: translate(vw, vh) scale
+  const KF = [[0, 0, 1], [6, -4, 1.12], [-5, 5, .94]], n = Math.floor(sec / 26);
+  let p = sec / 26 - n; if (n % 2) p = 1 - p;
+  const h = p < .5 ? 0 : 1, s = easeInOut(h ? p * 2 - 1 : p * 2);
+  return KF[h].map((v, i) => v + (KF[h + 1][i] - v) * s);
+}
+function pulseAt(sec) {  // 2,4 s: Deckkraft 1 -> .35 -> 1
+  const p = (sec / 2.4) % 1, s = easeInOut(p < .5 ? p * 2 : p * 2 - 1);
+  return p < .5 ? 1 - .65 * s : .35 + .65 * s;
+}
+function animateBackground() {
+  const blobs = document.querySelectorAll(".aurora i"), delay = [0, 8, 15];
+  const step = () => {
+    if (document.hidden) return;
+    const sec = performance.now() / 1000;
+    blobs.forEach((b, i) => { const [x, y, k] = driftAt(sec + delay[i]); b.style.transform = `translate(${x}vw, ${y}vh) scale(${k})`; });
+    const d = document.querySelector(".pill .dot"); if (d) d.style.opacity = pulseAt(sec);
+  };
+  step(); setInterval(step, 66);
+}
+animateBackground();
+async function boot() {
+  const st = await api.state(0);
+  L = Object.assign({}, T.en, T[st.lang]); document.documentElement.lang = st.lang;
+  if (window.BG_ALERT) return buildAlert(window.BG_ALERT);
+  settings = st.settings;
+  buildMain(st); updGuards();
+  st.rows.forEach(r => { addRow(r); lastId = Math.max(lastId, r.id); });
+  frozen = new Set(st.frozen); applyFrozen();
+  document.body.classList.toggle("alarm", st.alarm);
+  document.getElementById("pill").lastChild.textContent = st.alarm ? L.alarm : L.active;
+}
+if (window.pywebview) start(); else window.addEventListener("pywebviewready", start);
+if (window.DEMO_API) start();
+</script>
+</body>
+</html>

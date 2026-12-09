@@ -1,0 +1,110 @@
+<!-- Sysmon-Konfiguration fuer BaitGuard: nur das, was BaitGuard braucht, sonst nichts protokollieren. -->
+<!-- Nicht erwaehnte Ereignisarten protokolliert Sysmon teils komplett (ruledefault in "Sysmon64 -s"), darum alle explizit aus. -->
+<Sysmon schemaversion="4.91">
+  <HashAlgorithms>sha256</HashAlgorithms>
+  <EventFiltering>
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTerminate onmatch="include"/>
+      <FileCreateTime onmatch="include"/>
+      <NetworkConnect onmatch="include"/>
+      <DriverLoad onmatch="include"/>
+      <ImageLoad onmatch="include"/>
+      <CreateRemoteThread onmatch="include"/>
+      <RegistryEvent onmatch="include"/>
+      <FileCreateStreamHash onmatch="include"/>
+      <PipeEvent onmatch="include"/>
+      <FileDelete onmatch="include"/>
+      <ClipboardChange onmatch="include"/>
+      <ProcessTampering onmatch="include"/>
+      <FileBlockExecutable onmatch="include"/>
+      <FileBlockShredding onmatch="include"/>
+      <FileExecutableDetected onmatch="include"/>
+    </RuleGroup>
+    <!-- 1: per Doppelklick/Verknuepfung gestartete Befehle mit Download-/Verschleierungs-Merkmalen -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <Rule name="" groupRelation="and">
+          <ParentImage condition="end with">\explorer.exe</ParentImage>
+          <CommandLine condition="contains any">http;-enc;-encodedcommand;FromBase64String;iex;Invoke-Expression;DownloadString;-w hidden;-windowstyle hidden</CommandLine>
+        </Rule>
+      </ProcessCreate>
+    </RuleGroup>
+    <!-- 9: jeder Rohzugriff auf die Festplatte (\\.\C:, \\.\PhysicalDrive0) umgeht Dateisperren -->
+    <RuleGroup name="" groupRelation="or">
+      <RawAccessRead onmatch="exclude"/>
+    </RuleGroup>
+    <!-- 10: wer den BaitGuard-Prozess oeffnet (beenden, anhalten, Code einschleusen) -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="end with">\BaitGuard.exe</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+    <!-- 19-21: WMI-Abos sind ein klassischer versteckter Autostart, kommen im Alltag kaum vor -->
+    <RuleGroup name="" groupRelation="or">
+      <WmiEvent onmatch="exclude"/>
+    </RuleGroup>
+    <!-- 22: DNS-Anfragen an typische Datenabfluss-/Steuerziele (Stealer schicken Beute an Telegram/Discord/Paste-Dienste) -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="include">
+        <QueryName condition="end with">api.telegram.org</QueryName>
+        <QueryName condition="end with">discord.com</QueryName>
+        <QueryName condition="end with">discordapp.com</QueryName>
+        <QueryName condition="end with">pastebin.com</QueryName>
+        <QueryName condition="end with">paste.ee</QueryName>
+        <QueryName condition="end with">hastebin.com</QueryName>
+        <QueryName condition="end with">rentry.co</QueryName>
+        <QueryName condition="end with">transfer.sh</QueryName>
+        <QueryName condition="end with">file.io</QueryName>
+        <QueryName condition="end with">gofile.io</QueryName>
+        <QueryName condition="end with">anonfiles.com</QueryName>
+        <QueryName condition="end with">catbox.moe</QueryName>
+        <QueryName condition="end with">ngrok.io</QueryName>
+        <QueryName condition="end with">ngrok-free.app</QueryName>
+        <QueryName condition="end with">trycloudflare.com</QueryName>
+        <QueryName condition="end with">ip-api.com</QueryName>
+        <QueryName condition="end with">ipinfo.io</QueryName>
+        <QueryName condition="end with">api.ipify.org</QueryName>
+        <QueryName condition="end with">icanhazip.com</QueryName>
+        <QueryName condition="end with">ipwho.is</QueryName>
+        <QueryName condition="end with">webhook.site</QueryName>
+      </DnsQuery>
+    </RuleGroup>
+    <!-- 22: Ausschluss gewinnt gegen Einschluss; installierte Programme (Browser, Discord-Installation in Program Files) fragen diese Ziele staendig ab -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="exclude">
+        <Image condition="begin with">C:\Program Files\</Image>
+        <Image condition="begin with">C:\Program Files (x86)\</Image>
+      </DnsQuery>
+    </RuleGroup>
+    <!-- 11/26: Ransomware-Verhalten in Benutzerordnern: neue "name.docx.xyz"-Dateien und geloeschte Dokumente.
+         BaitGuard friert erst ab 15 Treffern in 20 s ein, und nur nicht signierte Programme. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include">
+        <Rule name="" groupRelation="and">
+          <TargetFilename condition="contains any">\Documents\;\Pictures\;\Desktop\;\Videos\;\Music\;\Dokumente\;\Bilder\</TargetFilename>
+          <TargetFilename condition="contains any">.doc.;.docx.;.xls.;.xlsx.;.ppt.;.pptx.;.pdf.;.txt.;.csv.;.rtf.;.odt.;.ods.;.jpg.;.jpeg.;.png.;.heic.;.psd.;.mp4.;.mov.;.zip.;.7z.;.rar.</TargetFilename>
+        </Rule>
+      </FileCreate>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="include">
+        <TargetFilename condition="contains any">\Documents\;\Pictures\;\Desktop\;\Videos\;\Music\;\Dokumente\;\Bilder\</TargetFilename>
+      </FileDeleteDetected>
+    </RuleGroup>
+    <!-- Ausschluss gewinnt: Windows (Explorer, OneDrive-Dienst) und installierte Programme -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <Image condition="begin with">C:\Windows\</Image>
+        <Image condition="begin with">C:\Program Files\</Image>
+        <Image condition="begin with">C:\Program Files (x86)\</Image>
+      </FileCreate>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="exclude">
+        <Image condition="begin with">C:\Windows\</Image>
+        <Image condition="begin with">C:\Program Files\</Image>
+        <Image condition="begin with">C:\Program Files (x86)\</Image>
+      </FileDeleteDetected>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>
