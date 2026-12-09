@@ -1,5 +1,5 @@
-<!-- Sysmon-Konfiguration fuer BaitGuard: nur das, was BaitGuard braucht, sonst nichts protokollieren. -->
-<!-- Nicht erwaehnte Ereignisarten protokolliert Sysmon teils komplett (ruledefault in "Sysmon64 -s"), darum alle explizit aus. -->
+<!-- Sysmon configuration for BaitGuard: only what BaitGuard needs, log nothing else. -->
+<!-- Sysmon partly logs event types that are not mentioned in full (ruledefault in "Sysmon64 -s"), so all are explicitly off. -->
 <Sysmon schemaversion="4.91">
   <HashAlgorithms>sha256</HashAlgorithms>
   <EventFiltering>
@@ -20,7 +20,7 @@
       <FileBlockShredding onmatch="include"/>
       <FileExecutableDetected onmatch="include"/>
     </RuleGroup>
-    <!-- 1: per Doppelklick/Verknuepfung gestartete Befehle mit Download-/Verschleierungs-Merkmalen -->
+    <!-- 1: commands started by double-click/shortcut with download/obfuscation traits -->
     <RuleGroup name="" groupRelation="or">
       <ProcessCreate onmatch="include">
         <Rule name="" groupRelation="and">
@@ -29,21 +29,21 @@
         </Rule>
       </ProcessCreate>
     </RuleGroup>
-    <!-- 9: jeder Rohzugriff auf die Festplatte (\\.\C:, \\.\PhysicalDrive0) umgeht Dateisperren -->
+    <!-- 9: every raw disk access (\\.\C:, \\.\PhysicalDrive0) bypasses file locks -->
     <RuleGroup name="" groupRelation="or">
       <RawAccessRead onmatch="exclude"/>
     </RuleGroup>
-    <!-- 10: wer den BaitGuard-Prozess oeffnet (beenden, anhalten, Code einschleusen) -->
+    <!-- 10: who opens the BaitGuard process (kill, suspend, inject code) -->
     <RuleGroup name="" groupRelation="or">
       <ProcessAccess onmatch="include">
         <TargetImage condition="end with">\BaitGuard.exe</TargetImage>
       </ProcessAccess>
     </RuleGroup>
-    <!-- 19-21: WMI-Abos sind ein klassischer versteckter Autostart, kommen im Alltag kaum vor -->
+    <!-- 19-21: WMI subscriptions are a classic hidden autostart, rare in everyday use -->
     <RuleGroup name="" groupRelation="or">
       <WmiEvent onmatch="exclude"/>
     </RuleGroup>
-    <!-- 22: DNS-Anfragen an typische Datenabfluss-/Steuerziele (Stealer schicken Beute an Telegram/Discord/Paste-Dienste) -->
+    <!-- 22: DNS queries to typical exfiltration/C2 targets (stealers send loot to Telegram/Discord/paste services) -->
     <RuleGroup name="" groupRelation="or">
       <DnsQuery onmatch="include">
         <QueryName condition="end with">api.telegram.org</QueryName>
@@ -69,15 +69,15 @@
         <QueryName condition="end with">webhook.site</QueryName>
       </DnsQuery>
     </RuleGroup>
-    <!-- 22: Ausschluss gewinnt gegen Einschluss; installierte Programme (Browser, Discord-Installation in Program Files) fragen diese Ziele staendig ab -->
+    <!-- 22: exclude wins over include; installed programs (browsers, Discord install in Program Files) query these targets constantly -->
     <RuleGroup name="" groupRelation="or">
       <DnsQuery onmatch="exclude">
         <Image condition="begin with">C:\Program Files\</Image>
         <Image condition="begin with">C:\Program Files (x86)\</Image>
       </DnsQuery>
     </RuleGroup>
-    <!-- 11/26: Ransomware-Verhalten in Benutzerordnern: neue "name.docx.xyz"-Dateien und geloeschte Dokumente.
-         BaitGuard friert erst ab 15 Treffern in 20 s ein, und nur nicht signierte Programme. -->
+    <!-- 11/26: ransomware behavior in user folders: new "name.docx.xyz" files and deleted documents.
+         BaitGuard freezes only from 15 hits in 20 s, and only unsigned programs. -->
     <RuleGroup name="" groupRelation="or">
       <FileCreate onmatch="include">
         <Rule name="" groupRelation="and">
@@ -91,7 +91,7 @@
         <TargetFilename condition="contains any">\Documents\;\Pictures\;\Desktop\;\Videos\;\Music\;\Dokumente\;\Bilder\</TargetFilename>
       </FileDeleteDetected>
     </RuleGroup>
-    <!-- Ausschluss gewinnt: Windows (Explorer, OneDrive-Dienst) und installierte Programme -->
+    <!-- exclude wins: Windows (Explorer, OneDrive service) and installed programs -->
     <RuleGroup name="" groupRelation="or">
       <FileCreate onmatch="exclude">
         <Image condition="begin with">C:\Windows\</Image>

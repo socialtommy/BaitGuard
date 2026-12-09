@@ -1,4 +1,4 @@
-# Build-Ausgaben
+# Build output
 build/
 build_new/
 dist/
@@ -6,18 +6,18 @@ dist_new/
 __pycache__/
 *.pyc
 
-# Private Sicherungen und Protokolle
+# Private backups and logs
 backup_pre_hardening/
 *.log
 test-1h.ps1
 
-# Sysmon nicht weitergeben (Microsoft-Lizenz): selbst von Microsoft laden, siehe README
+# Do not redistribute Sysmon (Microsoft license): download it from Microsoft yourself, see README
 sysmon/
 
-# persoenliche System-Haertung (wird vom Update-Skript aufgerufen, falls vorhanden)
+# personal system hardening (called by the update script if present)
 lokal-haertung.cmd
 
-# lokale Verknuepfung (enthaelt Pfade des Entwicklers) und Test-Werkzeug zum Angreifen
+# local shortcut (contains the developer's paths) and attack test tool
 BaitGuard-Update.lnk
 tools/stealer-sim.py
 build_next/

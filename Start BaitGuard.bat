@@ -1,5 +1,5 @@
 @echo off
-rem Erste Installation: startet die gebaute .exe, die sich nach C:\Program Files\BaitGuard kopiert.
+rem First install: starts the built .exe, which copies itself to C:\Program Files\BaitGuard.
 if exist "%ProgramFiles%\BaitGuard\BaitGuard.exe" (
   start "" "%ProgramFiles%\BaitGuard\BaitGuard.exe"
 ) else (

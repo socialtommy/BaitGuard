@@ -1,5 +1,5 @@
-"""Sprachtest: prueft jede eingebaute Sprache in jedem Fenster (Hauptfenster, Meldung, Dialoge, Update-Fenster, Tray,
-Ereignistexte). Aufruf:  python tools/test-languages.py   (braucht: pip install playwright && playwright install chromium)
+"""Language test: checks every built-in language in every window (main window, alert, dialogs, update window, tray,
+event texts). Usage:  python tools/test-languages.py   (needs: pip install playwright && playwright install chromium)
 
 Language test: checks every built-in language in every window. Fails (exit 1) on missing keys, untranslated
 strings that fell back to English or German, cut-off text, and JavaScript errors."""
@@ -23,11 +23,11 @@ def bad(msg):
     problems.append(msg)
 
 
-# Woerter, die in mehreren Sprachen gleich sind (Marken, Fachwoerter, Zahlen) - kein Uebersetzungsfehler
+# Words that are the same in several languages (brands, technical terms, numbers) - not a translation error
 SAME_OK = re.compile(r"^[^A-Za-zÀ-ÿА-я]*$|^(OK|Sysmon|PID|Info|Defender|Windows|PowerShell|DNS|BaitGuard|Auto|Explorer|Manipulation|Version\s?|\.txt.*)$")
 
 
-# Woerter, die in der Sprache wirklich genauso heissen wie auf Englisch (Gleichklang, kein Uebersetzungsfehler)
+# Words that really are the same in that language as in English (cognates, not a translation error)
 COGNATES = {"*": {"fInfo", "cPid", "ok", "sysmon"}, "fr": {"cAct", "action", "active"}, "pl": {"cProg"}, "tr": {"cProg"}}
 TRAY_COGNATES = {("fr", 3)}
 
@@ -36,7 +36,7 @@ def same_word(a):
     return len(a.strip()) <= 3 or bool(SAME_OK.match(a.strip()))
 
 
-# ---------------------------------------------------------------- 1. Python-Tabellen
+# ---------------------------------------------------------------- 1. Python tables
 for l in LANGS:
     if l != "de" and l != "en" and set(bg.EVENT_TEXT.get(l, {})) != set(bg.EVENT_KEYS):
         bad(f"{l}: EVENT_TEXT unvollstaendig")
@@ -45,7 +45,7 @@ for l in LANGS:
             bad(f"{l}: {name} fehlt")
         elif len(tab[l]) != n or not all(isinstance(x, str) and x.strip() for x in tab[l]):
             bad(f"{l}: {name} hat leere oder falsch viele Eintraege")
-    # Ereignistexte: wirklich uebersetzt? (nicht deutsch, nicht leer)
+    # Event texts: really translated? (not German, not empty)
     if l not in ("de",):
         for key in bg.EVENT_KEYS:
             t = bg.translate(key, l)
@@ -61,7 +61,7 @@ for tab, name in ((bg.TRAY_TEXT, "TRAY_TEXT"), (bg.UPDATER_TEXT, "UPDATER_TEXT")
             if own == en and not same_word(own) and (l, i) not in TRAY_COGNATES:
                 bad(f"{l}: {name}[{i}] ist englisch: {own!r}")
 
-# ---------------------------------------------------------------- 2. Oberflaechen-Texte (dashboard.html)
+# ---------------------------------------------------------------- 2. UI texts (dashboard.html)
 html = open(os.path.join(ROOT, "ui", "dashboard.html"), encoding="utf-8").read()
 tmp = os.path.join(tempfile.gettempdir(), "bg_langtest.html")
 open(tmp, "w", encoding="utf-8").write(html)
@@ -110,13 +110,13 @@ def cut_off(pg):
         .map(e => e.textContent.trim().slice(0, 40))""")
 
 
-BND = chr(92) + "b"  # Wortgrenze
+BND = chr(92) + "b"  # word boundary
 DE_WORDS = re.compile(BND + "(ist|und|nicht|wenn|oder|keine?|eine?|wird|werden|aber|auch|dein|deine|dem|vom)" + BND, re.I)
 EN_WORDS = re.compile(BND + "(the|and|your|you|with|from|this|that|when|will)" + BND, re.I)
 
 
 def leak_check(lang, where, texts, T):
-    for t in texts:  # Stoppwoerter: faengt auch halb uebersetzte oder vermischte Saetze
+    for t in texts:  # stop words: also catches half-translated or mixed sentences
         if lang != "de" and DE_WORDS.search(t):
             bad(f"{lang}/{where}: deutsche Woerter sichtbar: {t[:70]!r}")
         if lang != "en" and EN_WORDS.search(t):
@@ -147,7 +147,7 @@ with sync_playwright() as p:
     T = probe.evaluate("JSON.parse(JSON.stringify(T))")
     probe.close()
 
-    # Schluessel: jede Sprache hat alles, was Englisch hat; nichts Zusaetzliches
+    # Keys: every language has everything English has; nothing extra
     if sorted(T) != sorted(LANGS):
         bad(f"Sprachen im HTML {sorted(T)} != {sorted(LANGS)}")
     en_keys = set(T["en"])
@@ -166,7 +166,7 @@ with sync_playwright() as p:
 
     for lang in LANGS:
         errs = []
-        pg = b.new_page(viewport={"width": 900, "height": 600})  # kleinste erlaubte Groesse
+        pg = b.new_page(viewport={"width": 900, "height": 600})  # smallest allowed size
         pg.on("pageerror", lambda e: errs.append(str(e)))
         pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
         pg.on("dialog", lambda d: (errs.append("NATIVER DIALOG: " + d.message), d.dismiss()))
@@ -187,7 +187,7 @@ with sync_playwright() as p:
         pg.evaluate("document.querySelector('.view.on').scrollTop = 99999")
         pg.wait_for_timeout(200)
         leak_check(lang, "Einstellungen-unten", visible_text(pg), T)
-        # Dialoge: Koeder entfernen, Aktualisieren, Quarantaene wiederherstellen/loeschen
+        # Dialogs: remove baits, update, restore/delete quarantine
         pg.locator(".tab").nth(0).click()
         for sel, label in (("footer button.ghost", "Dialog-Entfernen"), ("footer button.green", "Dialog-Update")):
             pg.locator(sel).click()
@@ -215,7 +215,7 @@ with sync_playwright() as p:
             bad(f"{lang}: JavaScript-Fehler {errs[:3]}")
         pg.close()
 
-        # Meldungsfenster (klein, hoechste Laenge je Sprache)
+        # Alert window (small, longest text per language)
         a = b.new_page(viewport={"width": 520, "height": 420})
         aerr = []
         a.on("pageerror", lambda e: aerr.append(str(e)))
@@ -231,7 +231,7 @@ with sync_playwright() as p:
             bad(f"{lang}/Meldung: JavaScript-Fehler {aerr[:3]}")
         a.close()
 
-        # Update-Fenster: Texte, Pause-Knopf, nichts abgeschnitten
+        # Update window: texts, pause button, nothing cut off
         u = b.new_page(viewport={"width": 460, "height": 470})
         uerr = []
         u.on("pageerror", lambda e: uerr.append(str(e)))
