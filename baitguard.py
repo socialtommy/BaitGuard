@@ -119,7 +119,27 @@ def powershell(script, modules, **kw):
 
 # Programm und Daten liegen dort, wo nur Admins schreiben duerfen. Sonst koennte Malware ohne
 # Admin-Rechte das Programm austauschen, das beim Start mit Admin-Rechten laeuft.
-PROGRAM_DIR = os.path.join(os.environ.get("ProgramFiles", "C:\\Program Files"), "BaitGuard")
+def install_dir(value=None):
+    """Installationsordner: im Setup waehlbar, steht in HKLM (nur Admins schreiben dort); das Setup riegelt ihn
+    ab. Nur ein Ordner namens BaitGuard auf einem Laufwerk zaehlt, nie eine Laufwerkswurzel oder ein Netzpfad:
+    die Deinstallation loescht diesen Ordner."""
+    default = os.path.join(os.environ.get("ProgramFiles", "C:\\Program Files"), "BaitGuard")
+    if value is None:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "Software\\BaitGuard", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                value = winreg.QueryValueEx(k, "InstallDir")[0]
+        except OSError:
+            return default
+    d = os.path.normpath(str(value))
+    drive, rest = os.path.splitdrive(d)
+    if len(drive) != 2 or not rest.startswith("\\") or os.path.basename(d).lower() != "baitguard":
+        return default
+    return d
+
+
+PROGRAM_DIR = install_dir()
 APP_DIR = os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "BaitGuard")
 OLD_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA", "."), "BaitGuard")
 STATE = os.path.join(APP_DIR, "baits.json")
@@ -246,7 +266,7 @@ REACTIONS = ("freeze", "kill", "warn")
 LANGS = ("auto", "de", "en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")  # auto = Sprache von Windows
 SCAN_DAYS = (7, 14, 30)
 SETTINGS = dict(DEFAULT_SETTINGS)
-VERSION = "1.0.2"  # muss zum Git-Tag passen (v1.0.0)
+VERSION = "1.0.3"  # muss zum Git-Tag passen (v1.0.0)
 GITHUB_REPO = "socialtommy/BaitGuard"  # "Besitzer/BaitGuard" - nach dem Hochladen eintragen, sonst Update ueber das lokale Skript
 QUARANTINE_DIR = os.path.join(APP_DIR, "quarantine")  # gesperrter Datenordner: nur Admins
 QUARANTINE = os.path.join(APP_DIR, "quarantine.json")
@@ -1645,8 +1665,9 @@ def set_autostart(enable):
               "-Settings $s -Force | Out-Null")
     else:
         ps = "Unregister-ScheduledTask -TaskName BaitGuard -Confirm:$false -ErrorAction SilentlyContinue"
+    # Zeitgrenze: haengt WMI (Aufgabenplanung laeuft darueber), darf der Start nicht ewig blockieren
     powershell(ps, ("Microsoft.PowerShell.Utility", "ScheduledTasks"), check=True, capture_output=True,
-               creationflags=subprocess.CREATE_NO_WINDOW)
+               creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
 
 
 def utc_stamp(dt):
@@ -1688,6 +1709,7 @@ class Watcher:
         self.own_pid = os.getpid()
         self.seen = {}
         self.replay_after = None  # Nachmelden: alles bis hierhin wurde schon live gemeldet
+        self.planned_stop = False  # zuletzt geplant beendet (Setup/Update/Nutzer): dessen Prozesszugriff nicht nachmelden
         self.paths, self.ids = set(), set()
         self.sub = self.sysmon_sub = self.defender_sub = self.ps_sub = None
         self.sysmon_alive = True
@@ -1825,6 +1847,8 @@ class Watcher:
                 self.raw_logged.add(proc)
                 log(f"Info: {ev['process']} liest die Festplatte roh ({ev['data'].get('Device')})")
         elif ev["id"] == 10:
+            if not live and self.planned_stop:
+                return  # Setup/Update hat das alte BaitGuard beendet (clean_exit liegt im Admin-Ordner)
             if not int(ev["data"].get("GrantedAccess") or "0", 0) & DANGEROUS_PROC_ACCESS:
                 return
             if in_system_dir(proc):
@@ -2168,6 +2192,13 @@ def _tree(pid):
     return p, p.children(recursive=True)
 
 
+def windows_host(exe):
+    """Windows-eigener Dienst/Host (WmiPrvSE, svchost, taskhostw ...)? Nie als Starter einfrieren: eingefrorenes
+    WmiPrvSE legte ganz WMI lahm (Setup, Aufgabenplanung hingen). Skript-Hosts wie cmd/powershell bleiben einfrierbar."""
+    win = os.path.normcase(os.environ.get("SystemRoot", "C:\\Windows")) + os.sep
+    return os.path.normcase(exe).startswith(win) and os.path.basename(exe).lower() not in SCRIPT_HOSTS
+
+
 def droppers(pid, own_pid, depth=8):
     """Wer hat den Taeter gestartet? Nachlader/Dropper starten die Malware sonst einfach neu. Liefert die
     Eltern-Prozesse [(pid, exe)], solange sie selbst einfrierbar sind (unsigniert/Skript). Explorer,
@@ -2181,7 +2212,7 @@ def droppers(pid, own_pid, depth=8):
             if par is None or par.create_time() > p.create_time():  # PID neu vergeben: nicht der echte Elternteil
                 break
             exe = par.exe()
-            if classify(exe, par.pid, own_pid) != "freeze":
+            if windows_host(exe) or classify(exe, par.pid, own_pid) != "freeze":
                 break
             out.append((par.pid, exe))
             p = par
@@ -2884,6 +2915,57 @@ def _cloak(win, on):
     dwm.DwmSetWindowAttribute(h, 13, ctypes.byref(ctypes.c_int(1 if on else 0)), 4)  # DWMWA_CLOAK
 
 
+def taskbar_button(win, on):
+    """Taskleisten-Knopf eines sichtbaren (nur getarnten) Fensters entfernen/zurueckholen: Tarnung allein laesst ihn stehen."""
+    ole = ctypes.windll.ole32
+    ole.CoInitialize(None)
+    clsid, iid, obj = (ctypes.c_byte * 16)(), (ctypes.c_byte * 16)(), ctypes.c_void_p()
+    ole.CLSIDFromString("{56FDF344-FD6D-11d0-958A-006097C9A090}", clsid)  # CLSID_TaskbarList
+    ole.CLSIDFromString("{56FDF342-FD6D-11d0-958A-006097C9A090}", iid)  # IID_ITaskbarList
+    if ole.CoCreateInstance(clsid, None, 1, iid, ctypes.byref(obj)) != 0:
+        raise OSError("TaskbarList nicht verfuegbar")
+    vt = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    call = lambda i, *a: ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *[ctypes.c_void_p] * len(a))(vt[i])(obj, *a)
+    try:
+        call(3)  # HrInit
+        call(4 if on else 5, ctypes.c_void_p(win.native.Handle.ToInt64()))  # AddTab / DeleteTab
+    finally:
+        call(2)  # Release
+
+
+def park(win, on):
+    """Dashboard verstecken/zeigen per DWM-Tarnung statt hide(): WebView2 behaelt sein fertig gemaltes Bild und ist
+    beim Oeffnen sofort da (nach hide() war es ~1 s schwarz). Die Seite pausiert dabei selbst (window.__bgPause)."""
+    _cloak(win, on)
+    try:
+        taskbar_button(win, not on)
+    except Exception as e:
+        log(f"Taskleisten-Knopf nicht umgeschaltet: {e!r}")
+
+
+def pass_focus(win):
+    """Getarntes Fenster darf den Tastatur-Fokus nicht behalten: an das naechste sichtbare Fenster abgeben."""
+    u = ctypes.WinDLL("user32")
+    u.GetForegroundWindow.restype = u.GetWindow.restype = ctypes.c_void_p
+    u.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    u.IsWindowVisible.argtypes = u.IsIconic.argtypes = u.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+    u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    me = win.native.Handle.ToInt64()
+    if u.GetForegroundWindow() != me:
+        return
+    h = me
+    for _ in range(500):
+        h = u.GetWindow(h, 2)  # GW_HWNDNEXT
+        if not h:
+            break
+        cloaked = ctypes.c_int(0)
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(h), 14, ctypes.byref(cloaked), 4)  # DWMWA_CLOAKED
+        if (u.IsWindowVisible(h) and not u.IsIconic(h) and not cloaked.value and u.GetWindowTextLengthW(h)
+                and not u.GetWindow(h, 4)):  # GW_OWNER: keine Unterfenster/Tooltips
+            u.SetForegroundWindow(h)
+            break
+
+
 def show_cloaked(win, fallback):
     """Fenster (mit hidden=True erzeugt) getarnt oeffnen; bring_in zeigt es, sobald der Inhalt gezeichnet ist.
     Versteckt zeichnet WebView2 nichts, ungetarnt waere es ~1 s schwarz. fallback: spaetestens dann zeigen."""
@@ -3269,13 +3351,28 @@ def run_updater():
 SHOW_EVENT = "Global\\BaitGuard-Show"
 
 
+def signal_show():
+    """Laufende (Admin-)Instanz bitten, ihr Fenster zu zeigen. Sie startet evtl. gerade erst: bis 30 s warten."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenEventW.restype = ctypes.c_void_p
+    k32.SetEvent.argtypes = k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    # wir duerfen nach vorne (vom Nutzer/Setup gestartet): dieses Recht an die laufende Instanz weitergeben
+    ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_uint32(0xFFFFFFFF))  # ASFW_ANY
+    for _ in range(60):
+        h = k32.OpenEventW(0x0002, False, SHOW_EVENT)  # EVENT_MODIFY_STATE
+        if h:
+            k32.SetEvent(h)
+            k32.CloseHandle(h)
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def run_gui():
     # WEBVIEW2_*-Variablen stehen in HKCU (jeder Nutzer schreibbar) und koennten den Browser des
     # ADMIN-Prozesses auf eine fremde exe/Debug-Schnittstelle umlenken. Vor dem Laden entfernen.
     for _k in [k for k in os.environ if k.upper().startswith("WEBVIEW2_")]:
         del os.environ[_k]
-    import webview
-    import psutil
 
     # nur eine Instanz (Autostart + Doppelklick auf die .bat wuerden sonst doppelt laufen)
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -3286,11 +3383,13 @@ def run_gui():
     k32.CreateMutexW(None, False, "Global\\BaitGuard")
     if ctypes.get_last_error() == 183 and other_instance_running():  # ERROR_ALREADY_EXISTS
         if "--show" in sys.argv:  # Startmenue/Setup: laufendes BaitGuard soll sein Fenster zeigen
-            h = k32.OpenEventW(0x0002, False, SHOW_EVENT)  # EVENT_MODIFY_STATE
-            if h:
-                k32.SetEvent(h)
-                k32.CloseHandle(h)
+            signal_show()
         return
+    # sofort anlegen, nicht erst nach dem Auslegen der Koeder: sonst geht ein --show-Zuruf verloren
+    show_ev = k32.CreateEventW(None, False, False, SHOW_EVENT)
+    # erst nach dem Instanz-Check laden: ein --show-Zuruf soll nicht auf pythonnet/WebView warten
+    import webview
+    import psutil
     events = queue.Queue()
     watcher = Watcher(events)
     try:
@@ -3305,10 +3404,13 @@ def run_gui():
     watcher.update(state)
     for problem in problems:
         watcher.report(*problem)
-    try:
-        set_autostart(True)
-    except Exception as e:
-        log(f"Autostart einrichten fehlgeschlagen: {e}")
+    def autostart():
+        try:
+            set_autostart(True)
+        except Exception as e:
+            log(f"Autostart einrichten fehlgeschlagen: {e}")
+    # PowerShell + ScheduledTasks-Modul brauchen 1-2 s: nicht vor dem Dashboard abwarten
+    threading.Thread(target=autostart, daemon=True).start()
     watcher.start()
     try:
         with open(LAST_SEEN) as f:
@@ -3318,6 +3420,7 @@ def run_gui():
         if not os.path.exists(CLEAN_EXIT) and since.timestamp() > psutil.boot_time():
             watcher.report("BaitGuard", f"wurde um ca. {since.astimezone():%H:%M} Uhr unerwartet beendet "
                                         "(abgemeldet? sonst hat es jemand abgeschossen)")
+        watcher.planned_stop = os.path.exists(CLEAN_EXIT)
         watcher.replay_since(since)
     except (OSError, ValueError):
         pass  # erster Start: nichts nachzumelden
@@ -3332,6 +3435,7 @@ def run_gui():
     threading.Thread(target=autostart_loop, args=(watcher,), daemon=True).start()
     threading.Thread(target=_safe_thread, args=(autostart_notify,), daemon=True).start()
     threading.Thread(target=clipboard_guard, args=(watcher,), daemon=True).start()
+    t_guard = time.time()
 
     def tr(t):
         return translate(t, cur_lang())
@@ -3785,8 +3889,6 @@ def run_gui():
                 except OSError as e:
                     log(f"Wochenbericht fehlgeschlagen: {e!r}")
 
-    last_pos = {}
-
     def is_zoomed():
         f = main.native
         return bool(f and ctypes.windll.user32.IsZoomed(ctypes.c_void_p(f.Handle.ToInt64())))
@@ -3802,15 +3904,20 @@ def run_gui():
         except Exception as e:
             log(f"WebView-Sichtbarkeit setzen fehlgeschlagen: {e!r}")
 
+    parked = {"on": False}
+
     def hide_main():
-        try:
-            f = main.native
-            if f is not None and str(f.WindowState) == "Normal":
-                last_pos["xy"] = (f.Left, f.Top)  # an dieser Stelle wieder auftauchen
-        except Exception:
-            pass
-        web_visible(False)
-        main.hide()
+        if main.native is None:
+            return False
+        park(main, True)
+        parked["on"] = True
+
+        def settle():  # nicht im Fenster-Thread: evaluate_js wartet auf ihn
+            if str(main.native.WindowState) == "Minimized":
+                main.restore()  # getarnt wieder gross malen lassen, sonst ist es beim Oeffnen schwarz
+            pass_focus(main)
+            main.run_js("window.__bgPause = true")
+        threading.Thread(target=_safe_thread, args=(settle,), daemon=True).start()
         return False  # Schliessen = nur verstecken, Schutz laeuft weiter
 
     main = webview.create_window("BaitGuard", html=page, js_api=None, width=1080, height=700, min_size=(900, 560),
@@ -3823,56 +3930,65 @@ def run_gui():
     main.events.maximized += lambda: web_visible(True)
 
     def show_main():
-        """Verstecktes Fenster erst ausserhalb des Bildschirms oeffnen: WebView2 malt nach dem Anzeigen kurz neu -
-        das soll niemand sehen. Ist alles gemalt, springt das fertige Dashboard an seinen Platz."""
+        """Das getarnte Dashboard ist fertig gemalt: Seite weiterlaufen lassen und Tarnung weg - sofort da, ohne Schwarz."""
         warm_done.wait(8)  # Aufwaermen laeuft noch: nicht dazwischenfunken
         f = main.native
-        web_visible(True)
-        if f is None or f.Visible or is_zoomed():
-            main.show()
-            main.restore()
+        if f is None:
             return
-        xy = last_pos.get("xy")
-        if xy is None:
-            u = ctypes.windll.user32
-            xy = ((u.GetSystemMetrics(0) - f.Width) // 2, (u.GetSystemMetrics(1) - f.Height) // 2)
-        main.move(-32000, -32000)
-        main.show()
-        main.restore()
-        try:  # warten, bis zwei Bilder gemalt sind (hoechstens 1 s)
-            main.evaluate_js("window.__painted = 0; requestAnimationFrame(() => requestAnimationFrame(() => { window.__painted = 1; }))")
-            for _ in range(40):
-                if main.evaluate_js("window.__painted") == 1:
-                    break
-                time.sleep(0.025)
-        except Exception:
-            pass
-        time.sleep(0.1)
-        main.move(*xy)
+        web_visible(True)
+        if not f.Visible:
+            main.show()  # Notfall: Aufwaermen fehlgeschlagen
+        if str(f.WindowState) == "Minimized":
+            main.restore()
+        if parked["on"]:
+            try:
+                main.run_js("window.__bgPause = false; if (!busy) refresh().catch(() => {})")
+            except Exception:
+                pass
+            time.sleep(0.1)  # Hintergrund ein Bild weiterrechnen lassen, sonst springt er sichtbar
+            park(main, False)
+            parked["on"] = False
         ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(f.Handle.ToInt64()))
 
     warm_done = threading.Event()
 
     def warm_up():
-        """Beim Start einmal unsichtbar (ausserhalb des Bildschirms, ohne Fokus) malen lassen: sonst laedt das Dashboard
-        beim allerersten Oeffnen vor den Augen des Nutzers. Danach ist es wie jedes weitere Oeffnen sofort da."""
+        """Beim Start einmal getarnt (unsichtbar, ohne Fokus, ohne Taskleisten-Knopf) an seinem Platz malen lassen:
+        sonst laedt das Dashboard beim allerersten Oeffnen vor den Augen des Nutzers."""
         try:
             main.events.loaded.wait(30)
             f = main.native
-            main.move(-32000, -32000)
-            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(f.Handle.ToInt64()), 4)  # SW_SHOWNOACTIVATE
+            _cloak(main, True)
+            u = ctypes.windll.user32
+            main.move((u.GetSystemMetrics(0) - f.Width) // 2, (u.GetSystemMetrics(1) - f.Height) // 2)
+            # WinForms-show() (rohes ShowWindow merkt WebView2 nicht: es bliebe leer), aber ohne dem laufenden
+            # Spiel den Fokus zu nehmen: solange WS_EX_NOACTIVATE gesetzt ist, aktiviert Windows das Fenster nicht
+            h = ctypes.c_void_p(f.Handle.ToInt64())
+            gwl = ctypes.WinDLL("user32")
+            gwl.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            gwl.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            gwl.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            ex = gwl.GetWindowLongPtrW(h, -20)  # GWL_EXSTYLE
+            gwl.SetWindowLongPtrW(h, -20, ex | 0x08000000)  # WS_EX_NOACTIVATE
+            try:
+                main.show()
+            finally:
+                gwl.SetWindowLongPtrW(h, -20, ex)
+            park(main, True)  # erst nach dem Anzeigen: Windows legt beim Anzeigen den Taskleisten-Knopf neu an
+            parked["on"] = True
             main.evaluate_js("window.__painted = 0; requestAnimationFrame(() => requestAnimationFrame(() => { window.__painted = 1; }))")
             for _ in range(120):
                 if main.evaluate_js("window.__painted") == 1:
                     break
                 time.sleep(0.025)
-            time.sleep(0.5)
-            web_visible(False)
-            main.hide()
+            time.sleep(0.8)  # getarnt malt WebView2 langsamer: gemessen 0,7 s bis zum fertigen Bild
+            main.run_js("window.__bgPause = true")
         except Exception as e:
             log(f"Aufwaermen des Fensters fehlgeschlagen: {e!r}")
         finally:
             warm_done.set()
+            t0 = psutil.Process().create_time()
+            log(f"Startzeit: Schutz aktiv nach {t_guard - t0:.1f} s, Dashboard bereit nach {time.time() - t0:.1f} s")
 
     # Fenster lebt versteckt im Infobereich (Pfeil ^ unten rechts)
     tray = make_tray(show_main, lambda: set_alarm(False), quit_app)
@@ -3885,10 +4001,10 @@ def run_gui():
         """--show: beim Start (Setup, Startmenue) und spaeter auf Zuruf einer zweiten Instanz das Fenster zeigen.
         Ohne --show (Autostart, Minuten-Aufgabe) bleibt BaitGuard still im Infobereich."""
         if "--show" in sys.argv:
-            show_main()
-        h = k32.CreateEventW(None, False, False, SHOW_EVENT)
-        while h and not STOPPING.is_set():
-            if k32.WaitForSingleObject(h, 1000) == 0:
+            k32.SetEvent(show_ev)
+        while show_ev and not STOPPING.is_set():
+            if k32.WaitForSingleObject(show_ev, 1000) == 0:
+                warm_done.wait(60)  # erster Start: das Aufwaermen schiebt das Fenster sonst danach wieder weg
                 show_main()
     threading.Thread(target=_safe_thread, args=(show_requests,), daemon=True).start()
     webview.start(private_mode=True)  # kein eigener Profilordner: Edge-Unterprozesse duerfen nicht in APP_DIR schreiben
@@ -4239,6 +4355,10 @@ def selftest():
         assert "BaitGuard" in w.q.get()["what"] and frozen[-1] == 902
         w._process(acc.replace("0x1<", "0x1000<").replace(">902<", ">903<"), live=True)  # nur Abfrage
         assert w.q.empty()
+        w.planned_stop = True  # Setup hat BaitGuard geplant beendet: beim Nachmelden kein Manipulations-Alarm
+        w._process(acc.replace(">902<", ">904<"), live=False)
+        assert w.q.empty()
+        w.planned_stop = False
         # ClickFix: Ausfuehren-Dialog startet powershell mit Download -> einfrieren; Epic-VBS bleibt in Ruhe
         ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
         pc = sm.format(id=1, d=f'<Data Name="ProcessId">910</Data><Data Name="Image">{ps}</Data>'
@@ -4317,6 +4437,9 @@ def selftest():
     assert blocked[0] == "C:\\Temp\\evil.exe" and "C:\\Windows\\explorer.exe" not in blocked
     assert FW_BLOCKED[0x1a2c] == "C:\\Temp\\evil.exe"
     assert fw_blockable("C:\\Temp\\evil.exe") and not fw_blockable("C:\\Windows\\System32\\tar.exe")
+    sr = os.environ.get("SystemRoot", "C:\\Windows")
+    assert windows_host(sr + "\\System32\\wbem\\WmiPrvSE.exe") and windows_host(sr + "\\System32\\svchost.exe")
+    assert not windows_host(sr + "\\System32\\cmd.exe") and not windows_host("C:\\Temp\\dropper.exe")
     assert bait_dirs("C:\\A\\Electrum\\wallets\\w", "C:\\A\\Electrum") == ["C:\\A\\Electrum\\wallets",
                                                                        "C:\\A\\Electrum"]
     assert bait_dirs("C:\\D\\p.txt", None) == []
@@ -4473,6 +4596,9 @@ def selftest():
         (os.path.relpath(p, d), n) for p, _, n in real_stores(app, loc, set(), [pf])}
     shutil.rmtree(d)
     assert updater_mode(PROGRAM_DIR) is None and updater_mode("C:\\evil") is None
+    assert install_dir("D:\\Tools\\BaitGuard") == "D:\\Tools\\BaitGuard"
+    for bad in ("D:\\", "D:", "D:\\Games", "\\\\srv\\share\\BaitGuard", "BaitGuard", 5):
+        assert install_dir(bad).lower().endswith("\\baitguard") and install_dir(bad) != bad, bad
     assert updater_mode(os.path.join(APP_DIR, "update", "BaitGuard")) == "public"
     assert updater_mode(os.path.join(APP_DIR, "update", "BaitGuard", "..", "..")) is None  # Pfad-Tricks zaehlen nicht
     assert updater_mode(os.path.join(os.environ["USERPROFILE"], "BaitGuard", "dist_new", "BaitGuard")) == "local"
@@ -4510,5 +4636,7 @@ if __name__ == "__main__":
         if r.returncode != 0:
             ctypes.windll.user32.MessageBoxW(None, "BaitGuard bitte per Doppelklick im Explorer starten, "
                                                    "nicht aus einer anderen App heraus.", "BaitGuard", 0x30)
+        elif "--show" in sys.argv:  # sonst ginge der Wunsch "Fenster zeigen" beim Umweg ueber die Aufgabe verloren
+            signal_show()
     else:
         run_gui()
