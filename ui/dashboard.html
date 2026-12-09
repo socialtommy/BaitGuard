@@ -28,15 +28,15 @@
     overflow: hidden;
     user-select: none;
   }
-  /* farbige, langsam treibende Flaechen hinter dem Glas */
+  /* colored, slowly drifting areas behind the glass */
   .aurora { position: fixed; inset: -20%; z-index: 0; pointer-events: none; filter: blur(70px) saturate(140%); opacity: .75; }
-  .aurora i { position: absolute; border-radius: 50%; }  /* Bewegung: siehe animateBackground() */
+  .aurora i { position: absolute; border-radius: 50%; }  /* motion: see animateBackground() */
   .aurora i:nth-child(1) { width: 46vw; height: 46vw; left: 8%;  top: 6%;  background: #2b5cff; }
   .aurora i:nth-child(2) { width: 38vw; height: 38vw; right: 6%; top: 18%; background: #7a3cff; }
   .aurora i:nth-child(3) { width: 34vw; height: 34vw; left: 30%; bottom: 0; background: #00c2a8; }
   body.alarm .aurora i:nth-child(1) { background: #ff3b5c; }
   body.alarm .aurora i:nth-child(3) { background: #ff8a3c; }
-  @keyframes drift {  /* nur noch Doku der Bahn, die animateBackground() nachrechnet */
+  @keyframes drift {  /* only documents the path that animateBackground() recomputes */
     0%   { transform: translate(0, 0) scale(1); }
     50%  { transform: translate(6vw, -4vh) scale(1.12); }
     100% { transform: translate(-5vw, 5vh) scale(.94); }
@@ -46,8 +46,8 @@
 
   .app { position: relative; z-index: 2; height: calc(100% - 38px); display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }
 
-  /* Glas: Unschaerfe + feine Lichtkante oben + weicher Schatten */
-  /* Glas-Dialog statt Windows-Meldung (confirm/alert) */
+  /* Glass: blur + fine light edge on top + soft shadow */
+  /* Glass dialog instead of Windows message box (confirm/alert) */
   .modal-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
     background: rgba(5,7,14,.45); backdrop-filter: blur(6px); animation: fade .15s ease-out; }
   .modal { width: min(440px, calc(100vw - 40px)); padding: 22px 22px 16px; border-radius: 22px; animation: pop .18s ease-out; }
@@ -110,7 +110,7 @@
                box-shadow: 0 14px 40px rgba(0,0,0,.55); font: 400 12px/1.45 "Segoe UI Variable Text", "Segoe UI", sans-serif;
                color: var(--text); text-align: left; white-space: normal; }
   .qi:hover .tip, .qi:focus .tip { display: block; }
-  .stats { position: relative; z-index: 5; }  /* Hinweise ragen ueber die Tabelle darunter */
+  .stats { position: relative; z-index: 5; }  /* hints overlap the table below */
   .stats > :last-child .qi .tip { left: auto; right: -10px; }
   .stat .k { color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; }
   .stat .v { font-size: 26px; font-weight: 600; margin-top: 4px; }
@@ -163,7 +163,7 @@
 
   footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; align-items: center; }
 
-  /* Einstellungen */
+  /* Settings */
   .set h3 { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .9px; text-transform: uppercase; margin: 16px 0 8px; }
   .set h3:first-child { margin-top: 4px; }
   .seg { display: inline-flex; padding: 4px; gap: 4px; background: rgba(0,0,0,.25); border: 1px solid rgba(255,255,255,.08); border-radius: 999px; }
@@ -183,7 +183,7 @@
   .saved { color: var(--green); font-size: 13px; opacity: 0; transition: opacity .3s; }
   .saved.show { opacity: 1; }
 
-  /* eigene Titelleiste: liegt ueber dem Farbverlauf, damit das Fenster wie aus einem Guss aussieht */
+  /* custom title bar: sits over the gradient so the window looks seamless */
   .titlebar { position: relative; z-index: 3; height: 38px; display: flex; align-items: center; gap: 8px; padding-left: 14px;
     background: rgba(255,255,255,.04); border-bottom: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(18px); }
   .titlebar .tb-title { font-size: 12.5px; font-weight: 600; color: var(--muted); flex: 1; }
@@ -193,7 +193,7 @@
   .titlebar button.x:hover { background: #e5384c; }
   .titlebar.small #tb-min, .titlebar.small #tb-max { display: none; }
 
-  /* Meldungs-Fenster */
+  /* Alert window */
   .alert { position: relative; z-index: 2; height: auto; display: flex; flex-direction: column; padding: 18px; gap: 14px; }
   .alert .card { flex: none; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
   .badge { align-self: flex-start; font-family: "Segoe UI Black", "Segoe UI", sans-serif; font-weight: 900; font-size: 15px; letter-spacing: 1.5px;
@@ -221,8 +221,8 @@
 
 <script>
 "use strict";
-// Alle Texte aus Ereignissen kommen ueber textContent ins Fenster, nie als HTML:
-// Programmnamen/Pfade koennen von Malware stammen.
+// All texts from events reach the window via textContent, never as HTML:
+// program names/paths can come from malware.
 const T = {
   de: {
     sub: "Köder-Antivirus", active: "Schutz aktiv", alarm: "Zugriff erkannt",
@@ -906,8 +906,8 @@ const T = {
     e_gone: "Этой приманки больше нет.", e_fixed: "Эта приманка остаётся на месте.", e_error: "Не получилось – подробности в журнале.", cancel: "Отмена", updating: "Идёт обновление – BaitGuard скоро перезапустится …", updDenied: "Обновление отменено – запрос Windows был отклонён. BaitGuard продолжает работать без изменений."
   }
 };
-// Sprachen im Auswahlmenue; fehlende Texte einer Sprache kommen englisch
-// Immer englisch beschriftet: erkennt "Auto" die Sprache falsch, findet man den Umschalter trotzdem
+// Languages in the picker; missing texts of a language come in English
+// Always labeled in English: if "Auto" detects the wrong language, the switch can still be found
 const LANG_NAMES = [["auto", "Auto (Windows language)"], ["de", "German (Deutsch)"], ["en", "English"], ["es", "Spanish (Español)"],
   ["fr", "French (Français)"], ["it", "Italian (Italiano)"], ["nl", "Dutch (Nederlands)"], ["pt", "Portuguese (Português)"],
   ["pl", "Polish (Polski)"], ["tr", "Turkish (Türkçe)"], ["ru", "Russian (Русский)"]];
@@ -925,7 +925,7 @@ function el(tag, cls, text) {
   if (text !== undefined && text !== null) e.textContent = String(text);
   return e;
 }
-function dialog(text, withCancel, extra) {  // Promise: true = OK, "extra" = Zusatz-Knopf, false = Abbrechen
+function dialog(text, withCancel, extra) {  // Promise: true = OK, "extra" = extra button, false = cancel
   return new Promise(done => {
     const back = el("div", "modal-back"), box = el("div", "glass modal"), bar = el("div", "modal-bar");
     box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true");
@@ -939,12 +939,12 @@ function dialog(text, withCancel, extra) {  // Promise: true = OK, "extra" = Zus
   });
 }
 const ask = t => dialog(t, true), say = t => dialog(String(t), false);
-async function runUpdate() {  // BaitGuard wird dabei beendet und neu gestartet: die Karte bleibt bis dahin stehen
+async function runUpdate() {  // BaitGuard is stopped and restarted meanwhile: the card stays until then
   const back = el("div", "modal-back"), box = el("div", "glass modal busy");
   box.setAttribute("role", "status"); box.setAttribute("aria-live", "polite");
   box.append(el("span", "spin"), el("p", "", L.updating)); back.append(box); document.body.append(back);
   const done = () => back.remove();
-  const timer = setTimeout(done, 120000);  // hat das Update nicht neu gestartet: Fenster wieder bedienbar
+  const timer = setTimeout(done, 120000);  // the update did not restart: window usable again
   let e = "";
   try { e = await api.run_update(); } catch (x) { e = String(x); }
   if (e) { clearTimeout(timer); done(); say(e === "denied" ? L.updDenied : e); }
@@ -960,13 +960,13 @@ function shield() {
   return s;
 }
 
-/* ---------------------------------------------------------------- Hauptfenster */
+/* ---------------------------------------------------------------- main window */
 function buildMain(st) {
   const app = document.getElementById("app");
   const head = el("header", "glass");
   head.append(shield());
   const tt = el("div"); tt.append(el("div", "title", "BaitGuard"), el("div", "sub", L.sub + " · " + L.version + st.version)); head.append(tt, el("div", "spacer"));
-  // Eigenes Menue im Glas-Stil (das Windows-Auswahlfeld laesst sich nicht einfaerben); Namen immer englisch
+  // Custom menu in glass style (the Windows select box cannot be colored); names always in English
   const dd = el("div", "dd");
   const cur = LANG_NAMES.find(([k]) => k === st.settings.language) || LANG_NAMES[0];
   const langs = el("button", "langs", cur[1]); langs.title = "Language"; langs.setAttribute("aria-label", "Language");
@@ -1009,13 +1009,13 @@ function buildMain(st) {
     tabs.append(t);
     views[k] = el("div", "view" + (i ? "" : " on"));
   });
-  // Zugriffe
+  // Accesses
   const table = el("table"); const thr = el("tr");
   [L.cTime, L.cProg, L.cPid, L.cObj, L.cWhat, L.cAct, L.cReact, ""].forEach(h => thr.append(el("th", "", h)));
   const thead = el("thead"); thead.append(thr); rowsEl.tbody = el("tbody"); table.append(thead, rowsEl.tbody);
   rowsEl.empty = el("div", "empty", L.none);
   views.access.append(table, rowsEl.empty);
-  // Koeder
+  // Baits
   main.append(tabs, views.access, views.baits, views.quar, views.settings);
 
   const foot = el("footer", "glass");
@@ -1068,7 +1068,7 @@ function applyFrozen() {
   });
 }
 
-/* ---------------------------------------------------------------- Einstellungen */
+/* ---------------------------------------------------------------- settings */
 function renderSettings(v) {
   draft = Object.assign({}, settings);
   v.textContent = "";
@@ -1119,8 +1119,8 @@ async function renderQuar(v) {
     v.append(r);
   });
 }
-/* ---------------------------------------------------------------- Koeder */
-function baitErr(e) {  // true = Fehler (Abbruch im Ordner-Dialog zeigt nichts)
+/* ---------------------------------------------------------------- baits */
+function baitErr(e) {  // true = error (cancel in the folder dialog shows nothing)
   if (!e) return false;
   if (e !== "cancel") say(L["e_" + e] || e);
   return true;
@@ -1170,7 +1170,7 @@ async function loadAllowed(box) {
 function toggle(key) {
   const r = el("div", "row"); const sw = el("div", "switch" + (draft[key] ? " on" : ""));
   const label = el("span", "", L[key]);
-  if (L["tip_" + key]) { const i = info("tip_" + key); i.onclick = e => e.stopPropagation(); label.append(i); }  // Klick aufs i schaltet nicht um
+  if (L["tip_" + key]) { const i = info("tip_" + key); i.onclick = e => e.stopPropagation(); label.append(i); }  // a click on the i does not toggle
   r.append(label, sw);
   r.onclick = () => { draft[key] = !draft[key]; sw.classList.toggle("on", draft[key]); };
   return r;
@@ -1180,14 +1180,14 @@ function updGuards() {
   if (g && settings) g.textContent = GUARDS.filter(k => settings[k]).length + " / " + GUARDS.length;
 }
 
-/* ---------------------------------------------------------------- Abgleich mit Python */
+/* ---------------------------------------------------------------- sync with Python */
 let generation = 0;
 async function refresh() {
   const gen = generation, st = await api.state(lastId);
-  if (gen !== generation) return;  // inzwischen neu aufgebaut: Antwort ist veraltet
+  if (gen !== generation) return;  // rebuilt meanwhile: answer is outdated
   document.body.classList.toggle("alarm", st.alarm);
   const pill = document.getElementById("pill");
-  const setText = (e, t) => { if (e && e.textContent !== t) e.textContent = t; };  // gleicher Text = kein Neuzeichnen
+  const setText = (e, t) => { if (e && e.textContent !== t) e.textContent = t; };  // same text = no redraw
   if (pill) setText(pill.lastChild, st.alarm ? L.alarm : L.active);
   if (!settings) { settings = st.settings; updGuards(); }
   st.rows.forEach(r => { addRow(r); lastId = Math.max(lastId, r.id); });
@@ -1195,7 +1195,7 @@ async function refresh() {
   setText(upd, st.update ? L.updateTo + st.update : L.update);
 }
 
-/* ---------------------------------------------------------------- Meldungs-Fenster */
+/* ---------------------------------------------------------------- alert window */
 async function buildAlert(id) {
   const r = await api.alert(id);
   const app = document.getElementById("app"); app.className = "alert";
@@ -1220,12 +1220,12 @@ async function buildAlert(id) {
                            btn(L.resumeBtn, "", async () => { await api.resume(r.pid); api.close_alert(id); }));
   bar.append(el("div", "spacer"), btn(L.ok, "", () => api.close_alert(id)));
   app.append(card, bar);
-  // Fenster auf die Texthoehe bringen (nach dem Layout, Schrift muss geladen sein)
+  // fit the window to the text height (after layout, font must be loaded)
   requestAnimationFrame(() => requestAnimationFrame(() => api.fit_alert && api.fit_alert(id, Math.ceil(document.getElementById("tb").offsetHeight + app.getBoundingClientRect().height))));
 }
 
 let busy = false, ticking = false;
-async function rebuild() {  // Sprachwechsel: Fenster mit neuen Texten neu aufbauen
+async function rebuild() {  // language switch: rebuild the window with new texts
   busy = true; generation++;
   document.getElementById("app").textContent = ""; lastId = 0; settings = null; frozen = new Set();
   try { await boot(); } finally { busy = false; }
@@ -1254,10 +1254,10 @@ async function start() {
   setTimeout(tick, 700);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !busy) refresh().catch(() => {}); });
 }
-/* Hintergrund und Status-Punkt bewegen sich wie frueher per CSS (gleiche Bahn, gleiche ease-in-out-Kurve), aber mit
-   15 statt 60 Bildern pro Sekunde: jedes Bild zwingt WebView2, alle Glas-Unschaerfen neu zu rechnen (60/s = ein CPU-Kern).
-   Bei 26 s langsamer, stark weichgezeichneter Bewegung sieht man den Unterschied nicht. Versteckt: kein einziges Bild. */
-function easeInOut(x) {  // cubic-bezier(.42, 0, .58, 1), wie CSS "ease-in-out"
+/* Background and status dot move as before via CSS (same path, same ease-in-out curve), but with
+   15 instead of 60 frames per second: every frame forces WebView2 to recompute all glass blurs (60/s = one CPU core).
+   With 26 s slow, heavily blurred motion the difference is not visible. Hidden: not a single frame. */
+function easeInOut(x) {  // cubic-bezier(.42, 0, .58, 1), like CSS "ease-in-out"
   let t = x;
   for (let i = 0; i < 8; i++) {
     const c = 1 - t, err = 3 * c * c * t * .42 + 3 * c * t * t * .58 + t * t * t - x;
@@ -1267,13 +1267,13 @@ function easeInOut(x) {  // cubic-bezier(.42, 0, .58, 1), wie CSS "ease-in-out"
   t = Math.min(1, Math.max(0, t));
   return 3 * (1 - t) * t * t + t * t * t;
 }
-function driftAt(sec) {  // 26 s hin und her: translate(vw, vh) scale
+function driftAt(sec) {  // 26 s back and forth: translate(vw, vh) scale
   const KF = [[0, 0, 1], [6, -4, 1.12], [-5, 5, .94]], n = Math.floor(sec / 26);
   let p = sec / 26 - n; if (n % 2) p = 1 - p;
   const h = p < .5 ? 0 : 1, s = easeInOut(h ? p * 2 - 1 : p * 2);
   return KF[h].map((v, i) => v + (KF[h + 1][i] - v) * s);
 }
-function pulseAt(sec) {  // 2,4 s: Deckkraft 1 -> .35 -> 1
+function pulseAt(sec) {  // 2.4 s: opacity 1 -> .35 -> 1
   const p = (sec / 2.4) % 1, s = easeInOut(p < .5 ? p * 2 : p * 2 - 1);
   return p < .5 ? 1 - .65 * s : .35 + .65 * s;
 }

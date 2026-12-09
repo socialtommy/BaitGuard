@@ -1,7 +1,5 @@
 # BaitGuard
 
-**English** · [Deutsch](README.de.md)
-
 [![Selftest](../../actions/workflows/selftest.yml/badge.svg)](../../actions/workflows/selftest.yml)
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
@@ -89,9 +87,9 @@ python tools/test-languages.py   # optional: checks all 10 languages (needs play
 python -m PyInstaller --noconfirm BaitGuard.spec
 ```
 
-Then run `BaitGuard starten.bat`. BaitGuard copies itself to `C:\Program Files\BaitGuard` and starts with Windows.
+Then run `Start BaitGuard.bat`. BaitGuard copies itself to `C:\Program Files\BaitGuard` and starts with Windows.
 
-**Sysmon (recommended):** download [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) from Microsoft and unpack it into a `sysmon\` folder. `update-und-sysmon.cmd` installs it with the included `sysmon-config.xml`. Sysmon is not redistributed here (Microsoft license).
+**Sysmon (recommended):** download [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) from Microsoft and unpack it into a `sysmon\` folder. `update-and-sysmon.cmd` installs it with the included `sysmon-config.xml`. Sysmon is not redistributed here (Microsoft license).
 
 ## Commands
 

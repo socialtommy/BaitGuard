@@ -1,6 +1,6 @@
 name: Release
 
-# Neue Version veroeffentlichen: VERSION in baitguard.py erhoehen, dann
+# Publish a new version: bump VERSION in baitguard.py, then
 #   git tag v1.0.0 && git push --tags
 on:
   push:

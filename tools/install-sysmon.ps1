@@ -1,10 +1,10 @@
-# Vom Setup (Admin) aufgerufen: das vom Setup bei Microsoft geladene Sysmon entpacken, Signatur pruefen, mit BaitGuards
-# Konfiguration installieren (ist es schon da: nur die Konfiguration setzen). Sysmon darf laut Sysinternals-Lizenz
-# nicht mitgeliefert werden, darum der Download.
-# Laeuft im abgesicherten BaitGuard-Ordner (nur Admins schreiben dort): niemand kann die exe zwischen
-# Signaturpruefung und Start austauschen.
+# Called by setup (admin): extract the Sysmon that setup downloaded from Microsoft, verify the signature, install it with BaitGuard's
+# configuration (if it is already there: only set the configuration). Per the Sysinternals license Sysmon must
+# not be bundled, hence the download.
+# Runs in the protected BaitGuard folder (only admins write there): nobody can swap the exe between
+# signature check and start.
 param([Parameter(Mandatory)][string]$Dir)
-# keine Module aus Dokumente\WindowsPowerShell\Modules (fuer jedes Programm beschreibbar) in diese Admin-Shell laden
+# do not load modules from Documents\WindowsPowerShell\Modules (writable by every program) into this admin shell
 $PSModuleAutoLoadingPreference = 'None'
 $m = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
 foreach ($n in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Archive') {
@@ -13,7 +13,7 @@ foreach ($n in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility'
 $ErrorActionPreference = 'Stop'
 $cfg = Join-Path $Dir 'sysmon-config.xml'
 $exe = Join-Path $Dir ($(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'Sysmon64a.exe' } else { 'Sysmon64.exe' }))
-$zip = Join-Path $Dir 'Sysmon.zip'  # vom Setup heruntergeladen (PowerShell selbst koennte per Firewall gesperrt sein)
+$zip = Join-Path $Dir 'Sysmon.zip'  # downloaded by setup (PowerShell itself could be blocked by the firewall)
 if (Test-Path $zip) {
     Expand-Archive $zip $Dir -Force
     Remove-Item $zip

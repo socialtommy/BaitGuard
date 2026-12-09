@@ -1,5 +1,5 @@
-; Inno-Setup-Skript: baut BaitGuard-Setup.exe aus dist\BaitGuard (siehe .github/workflows/release.yml)
-; Version kommt von aussen: iscc /DAppVersion=1.0.0 installer.iss
+; Inno Setup script: builds BaitGuard-Setup.exe from dist\BaitGuard (see .github/workflows/release.yml)
+; Version comes from outside: iscc /DAppVersion=1.0.0 installer.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -11,7 +11,7 @@ AppName=BaitGuard
 AppVersion={#AppVersion}
 AppPublisher=BaitGuard contributors
 DefaultDirName={autopf}\BaitGuard
-; Ordner waehlbar; das Setup erzwingt einen Ordner namens BaitGuard und riegelt ihn ab (siehe [Code])
+; Folder selectable; setup enforces a folder named BaitGuard and locks it down (see [Code])
 DisableDirPage=no
 AppendDefaultDirName=yes
 DisableProgramGroupPage=yes
@@ -29,7 +29,7 @@ CloseApplications=no
 ShowLanguageDialog=no
 
 [Languages]
-; Setup immer Englisch (eindeutige Texte, keine Uebersetzungsfehler); die App selbst folgt der Windows-Sprache
+; Setup always in English (clear texts, no translation errors); the app itself follows the Windows language
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
@@ -38,15 +38,15 @@ Source: "sysmon-config.xml"; DestDir: "{app}\sysmon"; Flags: ignoreversion
 Source: "tools\install-sysmon.ps1"; DestDir: "{app}\sysmon"; Flags: ignoreversion
 
 [Tasks]
-; Sysmon (Microsoft) liefert Prozess-, Netz- und Autostart-Ereignisse: ohne bleibt nur die Koeder-Ueberwachung
+; Sysmon (Microsoft) provides process, network and autostart events: without it only bait monitoring remains
 Name: "sysmon"; Description: "{cm:SysmonTask}"
 
 [UninstallDelete]
-; heruntergeladene Sysmon-Dateien (der laufende Dienst liegt in C:\Windows und bleibt)
+; downloaded Sysmon files (the running service lives in C:\Windows and stays)
 Type: filesandordirs; Name: "{app}\sysmon"
 
 [Registry]
-; BaitGuard liest hier seinen Ordner (HKLM: nur Admins koennen ihn umbiegen)
+; BaitGuard reads its folder here (HKLM: only admins can redirect it)
 Root: HKLM; Subkey: "Software\BaitGuard"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [CustomMessages]
@@ -57,18 +57,18 @@ BadDir=Please choose a folder named "BaitGuard" on a local drive (for example D:
 Name: "{autoprograms}\BaitGuard"; Filename: "{app}\BaitGuard.exe"; Parameters: "--show"
 
 [Run]
-; BaitGuard richtet beim ersten Start Koeder, Ueberwachung und Autostart selbst ein
-; runascurrentuser: Setup laeuft schon als Admin (sonst Fehler 740), --show: Hauptfenster gleich oeffnen
+; BaitGuard sets up baits, monitoring and autostart itself on first start
+; runascurrentuser: setup already runs as admin (otherwise error 740), --show: open the main window right away
 Filename: "{app}\BaitGuard.exe"; Parameters: "--show"; Flags: nowait postinstall runascurrentuser; Description: "{cm:LaunchProgram,BaitGuard}"
 
 [Code]
-// Laufendes BaitGuard sauber beenden, sonst sind seine Dateien gesperrt (taskkill liegt in System32:
-// BaitGuard haelt das nicht fuer einen Angriff). clean_exit = kein "wurde abgeschossen"-Alarm.
+// Stop the running BaitGuard cleanly, otherwise its files are locked (taskkill lives in System32:
+// BaitGuard does not take it for an attack). clean_exit = no "was killed" alarm.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var R: Integer;
 begin
   SaveStringToFile(ExpandConstant('{commonappdata}\BaitGuard\clean_exit'), '', False);
-  // Aufgabe startet sonst jede Minute die alte Version neu, waehrend die Dateien kopiert werden
+  // otherwise the task restarts the old version every minute while the files are being copied
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/change /tn BaitGuard /disable', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn BaitGuard', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BaitGuard.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
@@ -79,8 +79,8 @@ function SetWindowPos(hWnd: HWND; hWndInsertAfter: LongInt; X, Y, cx, cy: Intege
   external 'SetWindowPos@user32.dll stdcall';
 function SetForegroundWindow(hWnd: HWND): BOOL; external 'SetForegroundWindow@user32.dll stdcall';
 
-// Solange eine Eingabe noetig ist, bleibt das Setup vor allem (auch vor Spielen im Vollbild).
-// Waehrend die Dateien kopiert werden, darf es nach hinten.
+// As long as input is needed, setup stays on top of everything (even fullscreen games).
+// While the files are being copied, it may go to the back.
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpInstalling then
@@ -99,7 +99,7 @@ begin
   if CurPageID = wpSelectDir then
   begin
     D := RemoveBackslash(WizardDirValue);
-    // nur X:\...\BaitGuard: nie eine Laufwerkswurzel, ein Netzpfad oder ein fremder Ordner (wird abgeriegelt/geloescht)
+    // only X:\...\BaitGuard: never a drive root, a network path or a foreign folder (gets locked down/deleted)
     if (Length(D) < 4) or (Copy(D, 2, 2) <> ':\') or (CompareText(ExtractFileName(D), 'BaitGuard') <> 0) then
     begin
       MsgBox(CustomMessage('BadDir'), mbError, MB_OK);
@@ -111,17 +111,17 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var R: Integer;
 begin
-  // auch wenn "BaitGuard starten" abgewaehlt ist: Autostart wieder an (Neuinstallation: Aufgabe gibt es noch nicht)
+  // even if "Start BaitGuard" is unchecked: autostart back on (new install: the task does not exist yet)
   if CurStep = ssPostInstall then
   begin
-    // Ordner abriegeln: nur Admins/SYSTEM schreiben, Benutzer lesen und starten (wie Program Files).
-    // Sonst koennte Malware ohne Admin-Rechte BaitGuard.exe tauschen, das mit Admin-Rechten startet.
+    // Lock down the folder: only admins/SYSTEM write, users read and run (like Program Files).
+    // Otherwise malware without admin rights could swap BaitGuard.exe, which starts with admin rights.
     Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{app}') + '" /setowner *S-1-5-32-544 /T /C /Q', '', SW_HIDE, ewWaitUntilTerminated, R);
     Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{app}') + '" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /C /Q', '', SW_HIDE, ewWaitUntilTerminated, R);
-    // Dateien darin: eigene Rechte weg, nur vom Ordner erben (OI/CI-Rechte direkt auf Dateien = niemand darf starten)
+    // Files in it: remove own rights, inherit only from the folder (OI/CI rights directly on files = nobody may run)
     Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{app}') + '\*" /reset /T /C /Q', '', SW_HIDE, ewWaitUntilTerminated, R);
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/change /tn BaitGuard /enable', '', SW_HIDE, ewWaitUntilTerminated, R);
-    // vor dem Start von BaitGuard: es abonniert Sysmon beim Start
+    // before starting BaitGuard: it subscribes to Sysmon at startup
     if WizardIsTaskSelected('sysmon') then
     begin
       WizardForm.StatusLabel.Caption := 'Sysmon ...';
@@ -129,19 +129,19 @@ begin
         DownloadTemporaryFile('https://download.sysinternals.com/files/Sysmon.zip', 'Sysmon.zip', '', nil);
         FileCopy(ExpandConstant('{tmp}\Sysmon.zip'), ExpandConstant('{app}\sysmon\Sysmon.zip'), False);
       except
-        Log('Sysmon-Download fehlgeschlagen: ' + GetExceptionMessage);  // offline: BaitGuard laeuft auch ohne
+        Log('Sysmon download failed: ' + GetExceptionMessage);  // offline: BaitGuard also runs without it
       end;
       Exec(ExpandConstant('{sys}\WindowsPowerShell1.0\powershell.exe'),
         '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\sysmon\install-sysmon.ps1') +
         '" -Dir "' + ExpandConstant('{app}\sysmon') + '"', '', SW_HIDE, ewWaitUntilTerminated, R);
     end;
-    // Schutz schon jetzt starten: faehrt hoch, waehrend die Fertig-Seite zu sehen ist - "Fertigstellen" (--show)
-    // muss dann nur noch das fertige Fenster zeigen statt 5-10 s auf einen Kaltstart zu warten
+    // Start protection now: it boots while the finish page is shown - "Finish" (--show)
+    // then only has to show the ready window instead of waiting 5-10 s for a cold start
     if not Exec(ExpandConstant('{sys}\schtasks.exe'), '/run /tn BaitGuard', '', SW_HIDE, ewWaitUntilTerminated, R) or (R <> 0) then
       Exec(ExpandConstant('{app}\BaitGuard.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, R);
   end;
 end;
 
 [UninstallRun]
-; Koeder entfernen, Autostart loeschen, laufende Instanz beenden - bevor die Dateien weg sind
+; Remove baits, delete autostart, stop the running instance - before the files are gone
 Filename: "{app}\BaitGuard.exe"; Parameters: "--uninstall"; Flags: waituntilterminated; RunOnceId: "RemoveBaits"
