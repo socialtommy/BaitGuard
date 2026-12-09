@@ -1992,7 +1992,7 @@ class Watcher:
                 threading.Thread(target=after_kill, args=(self, exe), daemon=True).start()
         elif decision == "freeze":
             action = freeze(ev["pid"])
-            if action == "EINGEFROREN" and SETTINGS["block_internet"]:
+            if action == "EINGEFROREN" and SETTINGS["block_internet"] and fw_blockable(ev["process"]):
                 # netsh braucht ~0,3 s: im Hintergrund, sonst wartet bei vielen Angreifern jeder auf den vorigen
                 threading.Thread(target=self._block_net, args=(ev["pid"], ev["process"]), daemon=True).start()
                 action += " + Internet gesperrt"
@@ -2114,6 +2114,12 @@ def after_kill(watcher, exe):
 
 FW_PREFIX = "BaitGuard-Sperre "
 FW_BLOCKED = {}  # pid -> exe, damit "Das war ich - fortsetzen" die Sperre wieder aufhebt
+
+
+def fw_blockable(exe):
+    """Die Sperre gilt fuer die ganze Programmdatei und bleibt nach dem Beenden: bei PowerShell, Python, tar ...
+    wuerde sie jedes andere Skript mit sperren. Die werden nur eingefroren (eingefroren sendet nichts)."""
+    return os.path.basename((exe or "").lower()) not in SCRIPT_HOSTS
 
 
 def block_internet(exe):
@@ -4288,6 +4294,7 @@ def selftest():
         globals()["block_internet"] = real_block
     assert blocked[0] == "C:\\Temp\\evil.exe" and "C:\\Windows\\explorer.exe" not in blocked
     assert FW_BLOCKED[0x1a2c] == "C:\\Temp\\evil.exe"
+    assert fw_blockable("C:\\Temp\\evil.exe") and not fw_blockable("C:\\Windows\\System32\\tar.exe")
     assert bait_dirs("C:\\A\\Electrum\\wallets\\w", "C:\\A\\Electrum") == ["C:\\A\\Electrum\\wallets",
                                                                        "C:\\A\\Electrum"]
     assert bait_dirs("C:\\D\\p.txt", None) == []
