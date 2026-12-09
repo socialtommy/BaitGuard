@@ -18,7 +18,7 @@
 
 ## Download
 
-Fertige Version: [Releases](../../releases) → `BaitGuard-Setup-….exe` herunterladen und ausführen. Deinstallieren geht über Windows-Einstellungen → Apps; dabei werden auch alle Köder entfernt.
+Fertige Version: [Releases](../../releases) → `BaitGuard-Setup-….exe` herunterladen und ausführen. Auf Wunsch installiert das Setup auch Microsoft [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) mit (Häkchen; Download direkt von Microsoft, Signatur wird geprüft). Deinstallieren geht über Windows-Einstellungen → Apps; dabei werden auch alle Köder entfernt.
 
 Updates: Button „Aktualisieren“ im Dashboard. BaitGuard prüft einmal am Tag, ob es eine neue Version gibt, lädt sie nur nach deinem Klick und vergleicht die Prüfsumme. Ein eigenes Update-Fenster zeigt jeden Schritt; du kannst pausieren oder stoppen (bei „Stoppen“ läuft die alte Version weiter).
 

@@ -26,7 +26,7 @@
 
 ## Download
 
-Get `BaitGuard-Setup-….exe` from [Releases](../../releases) and run it. Uninstall via Windows Settings → Apps; this also removes all baits.
+Get `BaitGuard-Setup-….exe` from [Releases](../../releases) and run it. The setup can also install Microsoft [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) for you (checkbox; it is downloaded from Microsoft and its signature is checked). Uninstall via Windows Settings → Apps; this also removes all baits.
 
 The .exe is not code-signed yet, so Windows SmartScreen warns on first start ("More info" → "Run anyway"). Free signing via the [SignPath Foundation](https://signpath.org) is planned.
 
@@ -74,7 +74,7 @@ Settings live in `C:\ProgramData\BaitGuard\settings.json`; only administrators c
 
 **A program of mine got frozen by mistake.** Click "That was me – resume". For verified apps use "Always allow".
 
-**Do I need Sysmon?** No. Baits and auditing work without it. Sysmon adds process, DNS and ransomware-behavior detection.
+**Do I need Sysmon?** No. Baits and auditing work without it. Sysmon adds process, DNS and ransomware-behavior detection. The setup installs it on request.
 
 **Does it replace Microsoft Defender?** No. It complements it. See the limits below.
 
