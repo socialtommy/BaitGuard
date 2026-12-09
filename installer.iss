@@ -42,9 +42,13 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "dist\BaitGuard\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
+[Icons]
+Name: "{autoprograms}\BaitGuard"; Filename: "{app}\BaitGuard.exe"; Parameters: "--show"
+
 [Run]
 ; BaitGuard richtet beim ersten Start Koeder, Ueberwachung und Autostart selbst ein
-Filename: "{app}\BaitGuard.exe"; Flags: nowait postinstall; Description: "{cm:LaunchProgram,BaitGuard}"
+; runascurrentuser: Setup laeuft schon als Admin (sonst Fehler 740), --show: Hauptfenster gleich oeffnen
+Filename: "{app}\BaitGuard.exe"; Parameters: "--show"; Flags: nowait postinstall runascurrentuser; Description: "{cm:LaunchProgram,BaitGuard}"
 
 [Code]
 // Laufendes BaitGuard sauber beenden, sonst sind seine Dateien gesperrt (taskkill liegt in System32:

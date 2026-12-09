@@ -3266,6 +3266,9 @@ def run_updater():
     webview.start(work, private_mode=True)
 
 
+SHOW_EVENT = "Global\\BaitGuard-Show"
+
+
 def run_gui():
     # WEBVIEW2_*-Variablen stehen in HKCU (jeder Nutzer schreibbar) und koennten den Browser des
     # ADMIN-Prozesses auf eine fremde exe/Debug-Schnittstelle umlenken. Vor dem Laden entfernen.
@@ -3277,8 +3280,16 @@ def run_gui():
     # nur eine Instanz (Autostart + Doppelklick auf die .bat wuerden sonst doppelt laufen)
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.OpenEventW.restype = k32.CreateEventW.restype = ctypes.c_void_p
+    k32.SetEvent.argtypes = k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     k32.CreateMutexW(None, False, "Global\\BaitGuard")
     if ctypes.get_last_error() == 183 and other_instance_running():  # ERROR_ALREADY_EXISTS
+        if "--show" in sys.argv:  # Startmenue/Setup: laufendes BaitGuard soll sein Fenster zeigen
+            h = k32.OpenEventW(0x0002, False, SHOW_EVENT)  # EVENT_MODIFY_STATE
+            if h:
+                k32.SetEvent(h)
+                k32.CloseHandle(h)
         return
     events = queue.Queue()
     watcher = Watcher(events)
@@ -3869,6 +3880,17 @@ def run_gui():
     log(f"Gestartet, {len(state)} Koeder")
     threading.Thread(target=pump, daemon=True).start()
     threading.Thread(target=warm_up, daemon=True).start()
+
+    def show_requests():
+        """--show: beim Start (Setup, Startmenue) und spaeter auf Zuruf einer zweiten Instanz das Fenster zeigen.
+        Ohne --show (Autostart, Minuten-Aufgabe) bleibt BaitGuard still im Infobereich."""
+        if "--show" in sys.argv:
+            show_main()
+        h = k32.CreateEventW(None, False, False, SHOW_EVENT)
+        while h and not STOPPING.is_set():
+            if k32.WaitForSingleObject(h, 1000) == 0:
+                show_main()
+    threading.Thread(target=_safe_thread, args=(show_requests,), daemon=True).start()
     webview.start(private_mode=True)  # kein eigener Profilordner: Edge-Unterprozesse duerfen nicht in APP_DIR schreiben
 
 
