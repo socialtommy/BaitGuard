@@ -266,7 +266,7 @@ REACTIONS = ("freeze", "kill", "warn")
 LANGS = ("auto", "de", "en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")  # auto = Windows language
 SCAN_DAYS = (7, 14, 30)
 SETTINGS = dict(DEFAULT_SETTINGS)
-VERSION = "1.0.4"  # must match the git tag (v1.0.0)
+VERSION = "1.0.5"  # must match the git tag (v1.0.0)
 GITHUB_REPO = "socialtommy/BaitGuard"  # "owner/BaitGuard" - fill in after upload, otherwise update via the local script
 QUARANTINE_DIR = os.path.join(APP_DIR, "quarantine")  # locked data folder: admins only
 QUARANTINE = os.path.join(APP_DIR, "quarantine.json")
