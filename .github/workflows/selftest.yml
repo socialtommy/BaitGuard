@@ -1,4 +1,4 @@
-name: Selbsttest
+name: Selftest
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
           python-version: "3.10"
       - run: pip install -r requirements.txt
       - run: python baitguard.py --selftest
-      - name: Sprachtest (alle 10 Sprachen, alle Fenster)
+      - name: Language test (all 10 languages, all windows)
         run: |
           pip install playwright
           playwright install chromium

@@ -23,14 +23,14 @@ jobs:
         with:
           python-version: "3.10"
       - run: pip install -r requirements.txt
-      - name: Tag passt zu VERSION
+      - name: Tag matches VERSION
         run: |
           if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Ungueltiger Tag: $env:TAG" }
           $v = $env:TAG.TrimStart('v')
           if (-not (Select-String -Path baitguard.py -SimpleMatch -Pattern "VERSION = `"$v`"")) { throw "VERSION in baitguard.py ist nicht $v" }
       - run: python baitguard.py --selftest
       - run: python -m PyInstaller --noconfirm BaitGuard.spec
-      - name: ZIP + Pruefsumme (fuer das Update im Programm)
+      - name: ZIP + checksum (for the in-app update)
         run: |
           $zip = "BaitGuard-$($env:TAG)-windows.zip"
           Compress-Archive -Path dist\BaitGuard -DestinationPath $zip
