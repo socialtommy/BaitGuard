@@ -207,6 +207,16 @@
   .kv span { word-break: break-all; }
   .alert p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
   .alert .bar { display: flex; gap: 8px; }
+  /* Guided tour: a lit box around one part of the window, the rest dimmed, explanation card next to it */
+  .tour-block { position: fixed; inset: 0; z-index: 60; }
+  .tour-hole { position: fixed; z-index: 61; border-radius: 16px; pointer-events: none; outline: 2px solid var(--green);
+    box-shadow: 0 0 0 9999px rgba(4,6,12,.74), 0 0 24px rgba(61,220,132,.55); transition: all .35s ease; }
+  .tour-hole.center { outline: none; box-shadow: 0 0 0 9999px rgba(4,6,12,.74); }
+  .tour-card { position: fixed; z-index: 62; width: min(340px, calc(100vw - 20px)); padding: 16px 18px 12px; border-radius: 18px;
+    transition: left .35s ease, top .35s ease; }
+  .tour-card p { margin: 6px 0 14px; font-size: 14px; line-height: 1.5; white-space: pre-line; }
+  .tour-step { font-size: 11px; letter-spacing: .08em; color: var(--green); font-weight: 700; }
+  .help { width: 32px; height: 32px; border-radius: 50%; padding: 0; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -225,6 +235,7 @@
 // program names/paths can come from malware.
 const T = {
   de: {
+    tourGo: "Tour starten", tourNext: "Weiter", tourBack: "Zurück", tourSkip: "Überspringen", tourDone: "Fertig", tourHelp: "Kurze Tour ansehen", showMe: "Zeig’s mir", newIn: "Neu in Version ", nSmall: "Kleine Verbesserungen und Fehlerbehebungen.", t1: "Willkommen bei BaitGuard!\nIn einer Minute zeige ich dir, wie alles funktioniert.", t2: "Das sind deine Köder: gefälschte Dateien wie eine Passwort-Liste oder ein Krypto-Wallet. Kein normales Programm öffnet sie. Fasst eins sie an, ist es verdächtig.", t3: "Der Status: Grün heißt alles ruhig. Rot heißt, ein Programm hat einen Köder angefasst – BaitGuard hat es dann schon eingefroren.", t4: "Hier landet jeder Zugriff: wann es passiert ist, welches Programm welche Datei angefasst hat, was BaitGuard getan hat und wie schnell.", t5: "Die Reiter: eigene Köder anlegen, weggesperrte Schadprogramme ansehen und jede Schutzfunktion einzeln an- oder ausschalten.", t6: "Unten: den PC von Microsoft Defender prüfen lassen und das Protokoll öffnen. Schließt du das Fenster, schützt BaitGuard im Hintergrund weiter.", t7: "Probier es aus: Dieser Knopf startet ein harmloses Testprogramm, das einen Köder anfasst. So siehst du, wie ein Alarm aussieht.", t8: "Mit diesem Knopf startest du die Tour jederzeit neu.", n107a: "Neue Tour: Das „?“ oben rechts erklärt dir das Fenster Schritt für Schritt.", n107b: "Startet ein Skript BaitGuard, gibt es keinen Fehlalarm mehr.", n107c: "Mehr Sicherheit: Fensterdaten liegen in einem geschützten Ordner, das Protokoll kann die Festplatte nicht mehr füllen.",
     sub: "Köder-Antivirus", active: "Schutz aktiv", alarm: "Zugriff erkannt",
     baits: "Köder", baitsD: "ausgelegt und gesperrt", sysmon: "Sysmon", on: "aktiv", missing: "fehlt",
     sysmonOn: "Rohzugriff & Angriffe werden erkannt", sysmonOff: "Rohzugriff wird nicht erkannt",
@@ -293,6 +304,7 @@ const T = {
     e_gone: "Diesen Köder gibt es nicht mehr.", e_fixed: "Dieser Köder bleibt an seinem Ort.", e_error: "Hat nicht geklappt – Details im Protokoll.", cancel: "Abbrechen", updating: "Update läuft – BaitGuard startet gleich neu …", updDenied: "Update abgebrochen – die Windows-Abfrage wurde abgelehnt. BaitGuard läuft unverändert weiter."
   },
   en: {
+    tourGo: "Start tour", tourNext: "Next", tourBack: "Back", tourSkip: "Skip", tourDone: "Done", tourHelp: "Take the short tour", showMe: "Show me", newIn: "New in version ", nSmall: "Small improvements and bug fixes.", t1: "Welcome to BaitGuard!\nIn one minute I’ll show you how everything works.", t2: "These are your baits: fake files such as a password list or a crypto wallet. No normal program opens them. Anything that touches one is suspicious.", t3: "Status: green means all quiet. Red means a program touched a bait – by then BaitGuard has already frozen it.", t4: "Every access shows up here: when it happened, which program touched which file, what BaitGuard did and how fast.", t5: "The tabs: add your own baits, see locked-away malware and switch each protection on or off.", t6: "At the bottom: let Microsoft Defender check the PC and open the log. If you close the window, BaitGuard keeps protecting you in the background.", t7: "Try it: this button starts a harmless test program that touches a bait. That way you see what an alarm looks like.", t8: "This button restarts the tour any time.", n107a: "New tour: the “?” at the top right explains the window step by step.", n107b: "Starting BaitGuard from a script no longer causes a false alarm.", n107c: "More security: window data now lives in a protected folder, and the log can no longer fill the disk.",
     sub: "Bait-file antivirus", active: "Protection active", alarm: "Access detected",
     baits: "Baits", baitsD: "planted and locked", sysmon: "Sysmon", on: "active", missing: "missing",
     sysmonOn: "Raw disk access & attacks detected", sysmonOff: "Raw disk access not detected",
@@ -361,6 +373,7 @@ const T = {
     e_gone: "This bait no longer exists.", e_fixed: "This bait stays where it is.", e_error: "That didn't work – details in the log.", cancel: "Cancel", updating: "Updating – BaitGuard will restart in a moment …", updDenied: "Update cancelled – the Windows prompt was declined. BaitGuard keeps running unchanged."
   },
   es: {
+    tourGo: "Iniciar recorrido", tourNext: "Siguiente", tourBack: "Atrás", tourSkip: "Omitir", tourDone: "Listo", tourHelp: "Ver el recorrido breve", showMe: "Muéstramelo", newIn: "Novedades de la versión ", nSmall: "Pequeñas mejoras y correcciones.", t1: "¡Bienvenido a BaitGuard!\nEn un minuto te muestro cómo funciona todo.", t2: "Estos son tus cebos: archivos falsos como una lista de contraseñas o un monedero de criptomonedas. Ningún programa normal los abre. Quien toca uno es sospechoso.", t3: "Estado: verde significa todo tranquilo. Rojo significa que un programa tocó un cebo – para entonces BaitGuard ya lo ha congelado.", t4: "Aquí aparece cada acceso: cuándo ocurrió, qué programa tocó qué archivo, qué hizo BaitGuard y lo rápido que reaccionó.", t5: "Las pestañas: crear tus propios cebos, ver el malware aislado y activar o desactivar cada protección.", t6: "Abajo: hacer que Microsoft Defender revise el PC y abrir el registro. Si cierras la ventana, BaitGuard sigue protegiéndote en segundo plano.", t7: "Pruébalo: este botón inicia un programa de prueba inofensivo que toca un cebo. Así ves cómo es una alarma.", t8: "Con este botón vuelves a iniciar el recorrido cuando quieras.", n107a: "Nuevo recorrido: el «?» arriba a la derecha explica la ventana paso a paso.", n107b: "Iniciar BaitGuard desde un script ya no provoca una falsa alarma.", n107c: "Más seguridad: los datos de la ventana están en una carpeta protegida y el registro ya no puede llenar el disco.",
     sub: "Antivirus de cebos", active: "Protección activa", alarm: "Acceso detectado",
     baits: "Cebos", baitsD: "colocados y bloqueados", on: "activo", missing: "falta",
     sysmonOn: "Se detectan accesos directos al disco y ataques", sysmonOff: "No se detectan accesos directos al disco",
@@ -429,6 +442,7 @@ const T = {
     e_gone: "Este cebo ya no existe.", e_fixed: "Este cebo se queda en su sitio.", e_error: "No funcionó – detalles en el registro.", cancel: "Cancelar", updating: "Actualizando – BaitGuard se reiniciará en un momento …", updDenied: "Actualización cancelada: se rechazó el aviso de Windows. BaitGuard sigue funcionando sin cambios."
   },
   fr: {
+    tourGo: "Démarrer la visite", tourNext: "Suivant", tourBack: "Retour", tourSkip: "Passer", tourDone: "Terminé", tourHelp: "Voir la courte visite", showMe: "Montre-moi", newIn: "Nouveautés de la version ", nSmall: "Petites améliorations et corrections.", t1: "Bienvenue dans BaitGuard !\nEn une minute, je te montre comment tout fonctionne.", t2: "Voici tes appâts : de faux fichiers comme une liste de mots de passe ou un portefeuille crypto. Aucun programme normal ne les ouvre. Celui qui en touche un est suspect.", t3: "Le statut : vert, tout est calme. Rouge, un programme a touché un appât – BaitGuard l’a alors déjà gelé.", t4: "Chaque accès apparaît ici : quand il a eu lieu, quel programme a touché quel fichier, ce que BaitGuard a fait et à quelle vitesse.", t5: "Les onglets : créer tes propres appâts, voir les logiciels malveillants mis à l’écart et activer ou désactiver chaque protection.", t6: "En bas : faire vérifier le PC par Microsoft Defender et ouvrir le journal. Si tu fermes la fenêtre, BaitGuard continue de te protéger en arrière-plan.", t7: "Essaie : ce bouton lance un programme de test inoffensif qui touche un appât. Tu vois ainsi à quoi ressemble une alerte.", t8: "Ce bouton relance la visite à tout moment.", n107a: "Nouvelle visite : le « ? » en haut à droite explique la fenêtre pas à pas.", n107b: "Lancer BaitGuard depuis un script ne déclenche plus de fausse alerte.", n107c: "Plus de sécurité : les données de la fenêtre sont dans un dossier protégé et le journal ne peut plus remplir le disque.",
     sub: "Antivirus à appâts", active: "Protection active", alarm: "Accès détecté",
     baits: "Appâts", baitsD: "posés et verrouillés", on: "actif", missing: "absent",
     sysmonOn: "Accès disque brut et attaques détectés", sysmonOff: "Accès disque brut non détecté",
@@ -497,6 +511,7 @@ const T = {
     e_gone: "Cet appât n'existe plus.", e_fixed: "Cet appât reste à sa place.", e_error: "Échec – détails dans le journal.", cancel: "Annuler", updating: "Mise à jour en cours – BaitGuard va redémarrer …", updDenied: "Mise à jour annulée – la demande de Windows a été refusée. BaitGuard continue de fonctionner sans changement."
   },
   it: {
+    tourGo: "Avvia il tour", tourNext: "Avanti", tourBack: "Indietro", tourSkip: "Salta", tourDone: "Fatto", tourHelp: "Guarda il breve tour", showMe: "Mostramelo", newIn: "Novità della versione ", nSmall: "Piccoli miglioramenti e correzioni.", t1: "Benvenuto in BaitGuard!\nIn un minuto ti mostro come funziona tutto.", t2: "Queste sono le tue esche: file falsi come un elenco di password o un portafoglio crypto. Nessun programma normale li apre. Chi ne tocca una è sospetto.", t3: "Lo stato: verde significa tutto tranquillo. Rosso significa che un programma ha toccato un’esca – a quel punto BaitGuard l’ha già congelato.", t4: "Qui compare ogni accesso: quando è avvenuto, quale programma ha toccato quale file, cosa ha fatto BaitGuard e con che rapidità.", t5: "Le schede: creare esche tue, vedere il malware isolato e attivare o disattivare ogni protezione.", t6: "In basso: far controllare il PC da Microsoft Defender e aprire il registro. Se chiudi la finestra, BaitGuard continua a proteggerti in background.", t7: "Provalo: questo pulsante avvia un programma di prova innocuo che tocca un’esca. Così vedi com’è un allarme.", t8: "Con questo pulsante riavvii il tour quando vuoi.", n107a: "Nuovo tour: il «?» in alto a destra spiega la finestra passo dopo passo.", n107b: "Avviare BaitGuard da uno script non causa più un falso allarme.", n107c: "Più sicurezza: i dati della finestra sono in una cartella protetta e il registro non può più riempire il disco.",
     sub: "Antivirus a esca", active: "Protezione attiva", alarm: "Accesso rilevato",
     baits: "Esche", baitsD: "posizionate e bloccate", on: "attivo", missing: "assente",
     sysmonOn: "Accessi diretti al disco e attacchi rilevati", sysmonOff: "Accessi diretti al disco non rilevati",
@@ -565,6 +580,7 @@ const T = {
     e_gone: "Questa esca non esiste più.", e_fixed: "Questa esca resta al suo posto.", e_error: "Non è riuscito – dettagli nel registro.", cancel: "Annulla", updating: "Aggiornamento in corso – BaitGuard si riavvierà tra poco …", updDenied: "Aggiornamento annullato: la richiesta di Windows è stata rifiutata. BaitGuard continua a funzionare invariato."
   },
   nl: {
+    tourGo: "Rondleiding starten", tourNext: "Volgende", tourBack: "Terug", tourSkip: "Overslaan", tourDone: "Klaar", tourHelp: "Korte rondleiding bekijken", showMe: "Laat zien", newIn: "Nieuw in versie ", nSmall: "Kleine verbeteringen en reparaties.", t1: "Welkom bij BaitGuard!\nIn één minuut laat ik je zien hoe alles werkt.", t2: "Dit is je lokaas: nepbestanden zoals een wachtwoordlijst of een cryptowallet. Geen normaal programma opent ze. Wat er een aanraakt, is verdacht.", t3: "De status: groen betekent alles rustig. Rood betekent dat een programma lokaas heeft aangeraakt – BaitGuard heeft het dan al bevroren.", t4: "Hier verschijnt elke toegang: wanneer het gebeurde, welk programma welk bestand aanraakte, wat BaitGuard deed en hoe snel.", t5: "De tabbladen: eigen lokaas maken, weggesloten malware bekijken en elke bescherming apart aan- of uitzetten.", t6: "Onderaan: de pc door Microsoft Defender laten controleren en het logboek openen. Sluit je het venster, dan blijft BaitGuard op de achtergrond beschermen.", t7: "Probeer het: deze knop start een onschuldig testprogramma dat lokaas aanraakt. Zo zie je hoe een alarm eruitziet.", t8: "Met deze knop start je de rondleiding altijd opnieuw.", n107a: "Nieuwe rondleiding: het „?” rechtsboven legt het venster stap voor stap uit.", n107b: "BaitGuard starten vanuit een script geeft geen vals alarm meer.", n107c: "Meer veiligheid: venstergegevens staan in een beveiligde map en het logboek kan de schijf niet meer vullen.",
     sub: "Lokaas-antivirus", active: "Bescherming actief", alarm: "Toegang gedetecteerd",
     baits: "Lokaas", baitsD: "uitgelegd en vergrendeld", on: "actief", missing: "ontbreekt",
     sysmonOn: "Directe schijftoegang en aanvallen worden herkend", sysmonOff: "Directe schijftoegang wordt niet herkend",
@@ -634,6 +650,7 @@ const T = {
     cancel: "Annuleren", updating: "Bijwerken – BaitGuard start zo opnieuw …", updDenied: "Update geannuleerd – de Windows-melding is geweigerd. BaitGuard blijft ongewijzigd draaien."
   },
   pt: {
+    tourGo: "Iniciar tour", tourNext: "Próximo", tourBack: "Voltar", tourSkip: "Pular", tourDone: "Concluir", tourHelp: "Ver o tour rápido", showMe: "Mostre-me", newIn: "Novidades da versão ", nSmall: "Pequenas melhorias e correções.", t1: "Bem-vindo ao BaitGuard!\nEm um minuto eu mostro como tudo funciona.", t2: "Estas são as suas iscas: arquivos falsos como uma lista de senhas ou uma carteira de criptomoedas. Nenhum programa normal os abre. Quem toca em uma é suspeito.", t3: "O status: verde significa tudo tranquilo. Vermelho significa que um programa tocou numa isca – nessa hora o BaitGuard já o congelou.", t4: "Aqui aparece cada acesso: quando aconteceu, qual programa tocou em qual arquivo, o que o BaitGuard fez e com que rapidez.", t5: "As abas: criar iscas próprias, ver malware isolado e ligar ou desligar cada proteção.", t6: "Embaixo: pedir ao Microsoft Defender para verificar o PC e abrir o registro. Se fechar a janela, o BaitGuard continua protegendo em segundo plano.", t7: "Experimente: este botão inicia um programa de teste inofensivo que toca numa isca. Assim você vê como é um alarme.", t8: "Com este botão você reinicia o tour quando quiser.", n107a: "Novo tour: o «?» no canto superior direito explica a janela passo a passo.", n107b: "Iniciar o BaitGuard a partir de um script não causa mais alarme falso.", n107c: "Mais segurança: os dados da janela ficam numa pasta protegida e o registro não consegue mais encher o disco.",
     sub: "Antivírus de iscas", active: "Proteção ativa", alarm: "Acesso detectado",
     baits: "Iscas", baitsD: "colocadas e bloqueadas", on: "ativo", missing: "ausente",
     sysmonOn: "Acesso direto ao disco e ataques detectados", sysmonOff: "Acesso direto ao disco não detectado",
@@ -702,6 +719,7 @@ const T = {
     e_gone: "Esta isca não existe mais.", e_fixed: "Esta isca fica no lugar.", e_error: "Não funcionou – detalhes no log.", cancel: "Cancelar", updating: "Atualizando – o BaitGuard vai reiniciar em instantes …", updDenied: "Atualização cancelada – o aviso do Windows foi recusado. O BaitGuard continua funcionando sem alterações."
   },
   pl: {
+    tourGo: "Rozpocznij przewodnik", tourNext: "Dalej", tourBack: "Wstecz", tourSkip: "Pomiń", tourDone: "Gotowe", tourHelp: "Zobacz krótki przewodnik", showMe: "Pokaż mi", newIn: "Nowości w wersji ", nSmall: "Drobne ulepszenia i poprawki.", t1: "Witaj w BaitGuard!\nW minutę pokażę ci, jak wszystko działa.", t2: "To twoje przynęty: fałszywe pliki, np. lista haseł albo portfel kryptowalut. Żaden normalny program ich nie otwiera. Kto dotknie przynęty, jest podejrzany.", t3: "Status: zielony oznacza spokój. Czerwony oznacza, że program dotknął przynęty – BaitGuard już go wtedy zamroził.", t4: "Tu pojawia się każdy dostęp: kiedy nastąpił, który program dotknął którego pliku, co zrobił BaitGuard i jak szybko.", t5: "Karty: tworzenie własnych przynęt, podgląd odizolowanego złośliwego oprogramowania oraz włączanie i wyłączanie każdej ochrony.", t6: "Na dole: sprawdzenie komputera przez Microsoft Defender i otwarcie dziennika. Gdy zamkniesz okno, BaitGuard dalej chroni w tle.", t7: "Wypróbuj: ten przycisk uruchamia nieszkodliwy program testowy, który dotyka przynęty. Zobaczysz, jak wygląda alarm.", t8: "Tym przyciskiem w każdej chwili uruchomisz przewodnik od nowa.", n107a: "Nowy przewodnik: „?” w prawym górnym rogu objaśnia okno krok po kroku.", n107b: "Uruchomienie BaitGuard ze skryptu nie wywołuje już fałszywego alarmu.", n107c: "Więcej bezpieczeństwa: dane okna są w chronionym folderze, a dziennik nie zapełni już dysku.",
     sub: "Antywirus z przynętami", active: "Ochrona aktywna", alarm: "Wykryto dostęp",
     baits: "Przynęty", baitsD: "rozłożone i zablokowane", on: "aktywny", missing: "brak",
     sysmonOn: "Wykrywa bezpośredni dostęp do dysku i ataki", sysmonOff: "Bezpośredni dostęp do dysku nie jest wykrywany",
@@ -770,6 +788,7 @@ const T = {
     e_gone: "Ta przynęta już nie istnieje.", e_fixed: "Ta przynęta zostaje na miejscu.", e_error: "Nie udało się – szczegóły w dzienniku.", cancel: "Anuluj", updating: "Trwa aktualizacja – BaitGuard za chwilę uruchomi się ponownie …", updDenied: "Aktualizacja anulowana – odrzucono monit systemu Windows. BaitGuard działa dalej bez zmian."
   },
   tr: {
+    tourGo: "Turu başlat", tourNext: "İleri", tourBack: "Geri", tourSkip: "Atla", tourDone: "Bitti", tourHelp: "Kısa turu izle", showMe: "Göster", newIn: "Yeni sürüm ", nSmall: "Küçük iyileştirmeler ve hata düzeltmeleri.", t1: "BaitGuard’a hoş geldin!\nBir dakikada her şeyin nasıl çalıştığını göstereyim.", t2: "Bunlar senin yemlerin: şifre listesi ya da kripto cüzdanı gibi sahte dosyalar. Hiçbir normal program bunları açmaz. Birine dokunan program şüphelidir.", t3: "Durum: yeşil, her şey sakin demek. Kırmızı, bir programın bir yeme dokunduğu demek – BaitGuard onu o anda çoktan dondurmuştur.", t4: "Her erişim burada görünür: ne zaman olduğu, hangi programın hangi dosyaya dokunduğu, BaitGuard’ın ne yaptığı ve ne kadar hızlı olduğu.", t5: "Sekmeler: kendi yemlerini oluştur, karantinaya alınmış kötü amaçlı yazılımları gör ve her korumayı ayrı ayrı aç ya da kapat.", t6: "Altta: bilgisayarı Microsoft Defender’a taratma ve günlüğü açma. Pencereyi kapatsan da BaitGuard arka planda korumaya devam eder.", t7: "Dene: bu düğme bir yeme dokunan zararsız bir test programı başlatır. Böylece bir alarmın nasıl göründüğünü görürsün.", t8: "Bu düğmeyle turu istediğin zaman yeniden başlatırsın.", n107a: "Yeni tur: sağ üstteki “?” pencereyi adım adım açıklar.", n107b: "BaitGuard’ı bir betikten başlatmak artık yanlış alarma yol açmıyor.", n107c: "Daha fazla güvenlik: pencere verileri korumalı bir klasörde duruyor ve günlük artık diski dolduramıyor.",
     sub: "Yem dosyalı antivirüs", active: "Koruma etkin", alarm: "Erişim algılandı",
     baits: "Yemler", baitsD: "yerleştirildi ve kilitlendi", on: "etkin", missing: "yok",
     sysmonOn: "Ham disk erişimi ve saldırılar algılanıyor", sysmonOff: "Ham disk erişimi algılanmıyor",
@@ -838,6 +857,7 @@ const T = {
     e_gone: "Bu yem artık yok.", e_fixed: "Bu yem yerinde kalır.", e_error: "Olmadı – ayrıntılar günlükte.", cancel: "İptal", updating: "Güncelleniyor – BaitGuard birazdan yeniden başlayacak …", updDenied: "Güncelleme iptal edildi – Windows istemi reddedildi. BaitGuard değişmeden çalışmaya devam ediyor."
   },
   ru: {
+    tourGo: "Начать обзор", tourNext: "Далее", tourBack: "Назад", tourSkip: "Пропустить", tourDone: "Готово", tourHelp: "Пройти короткий обзор", showMe: "Покажи", newIn: "Новое в версии ", nSmall: "Небольшие улучшения и исправления.", t1: "Добро пожаловать в BaitGuard!\nЗа минуту я покажу, как всё устроено.", t2: "Это твои приманки: поддельные файлы, например список паролей или криптокошелёк. Ни одна обычная программа их не открывает. Кто тронул приманку — подозрителен.", t3: "Статус: зелёный — всё спокойно. Красный — программа тронула приманку, и BaitGuard её уже заморозил.", t4: "Здесь появляется каждое обращение: когда оно было, какая программа тронула какой файл, что сделал BaitGuard и как быстро.", t5: "Вкладки: создавай свои приманки, смотри изолированные вредоносные программы и включай или выключай каждую защиту.", t6: "Внизу: проверка ПК через Microsoft Defender и журнал. Если закрыть окно, BaitGuard продолжит защищать в фоне.", t7: "Попробуй: эта кнопка запускает безобидную тестовую программу, которая трогает приманку. Так ты увидишь, как выглядит тревога.", t8: "Этой кнопкой можно в любой момент запустить обзор заново.", n107a: "Новый обзор: «?» справа вверху объясняет окно шаг за шагом.", n107b: "Запуск BaitGuard из скрипта больше не вызывает ложную тревогу.", n107c: "Больше безопасности: данные окна хранятся в защищённой папке, а журнал больше не может заполнить диск.",
     sub: "Антивирус-приманка", active: "Защита активна", alarm: "Обнаружен доступ",
     baits: "Приманки", baitsD: "размещены и заблокированы", on: "активен", missing: "нет",
     sysmonOn: "Прямой доступ к диску и атаки распознаются", sysmonOff: "Прямой доступ к диску не распознаётся",
@@ -988,9 +1008,11 @@ function buildMain(st) {
   dd.append(langs, menu);
   head.append(dd);
   const pill = el("div", "pill"); pill.append(el("span", "dot"), el("span", "", L.active)); pill.id = "pill"; head.append(pill);
+  const help = btn("?", "help", async () => { if (await tour(TOUR.slice(1)) === "test") api.run_test(); });
+  help.id = "help"; help.title = L.tourHelp; help.setAttribute("aria-label", L.tourHelp); head.append(help);
 
   const stats = el("div", "stats");
-  const s1 = el("div", "glass stat"); s1.append(el("div", "k", L.baits), Object.assign(el("div", "v ok", st.baits.length), { id: "baitCount" }), el("div", "d", L.baitsD));
+  const s1 = el("div", "glass stat"); s1.id = "stBaits"; s1.append(el("div", "k", L.baits), Object.assign(el("div", "v ok", st.baits.length), { id: "baitCount" }), el("div", "d", L.baitsD));
   const s2 = el("div", "glass stat"); s2.append(el("div", "k", L.sysmon), el("div", "v " + (st.sysmon ? "ok" : "off"), st.sysmon ? L.on : L.missing), el("div", "d", st.sysmon ? L.sysmonOn : L.sysmonOff));
   const s3 = el("div", "glass stat"); const gv = el("div", "v ok"); gv.id = "guards"; s3.append(el("div", "k", L.guards), gv, el("div", "d", L.guardsD));
   s1.firstChild.append(info("tipBaits")); s2.firstChild.append(info("tipSysmon")); s3.firstChild.append(info("tipGuards"));
@@ -1000,7 +1022,7 @@ function buildMain(st) {
   const tabs = el("div", "tabs");
   const views = {};
   [["access", L.tAccess], ["baits", L.tBaits], ["quar", L.tQuar], ["settings", L.tSettings]].forEach(([k, label], i) => {
-    const t = el("button", "tab" + (i ? "" : " on"), label);
+    const t = el("button", "tab" + (i ? "" : " on"), label); t.id = "tab-" + k;
     t.onclick = () => { tabs.querySelectorAll(".tab").forEach(x => x.classList.remove("on")); t.classList.add("on");
       Object.values(views).forEach(v => v.classList.remove("on")); views[k].classList.add("on");
       if (k === "settings") renderSettings(views.settings);
@@ -1012,15 +1034,15 @@ function buildMain(st) {
   // Accesses
   const table = el("table"); const thr = el("tr");
   [L.cTime, L.cProg, L.cPid, L.cObj, L.cWhat, L.cAct, L.cReact, ""].forEach(h => thr.append(el("th", "", h)));
-  const thead = el("thead"); thead.append(thr); rowsEl.tbody = el("tbody"); table.append(thead, rowsEl.tbody);
+  const thead = el("thead"); thead.id = "thead"; thead.append(thr); rowsEl.tbody = el("tbody"); table.append(thead, rowsEl.tbody);
   rowsEl.empty = el("div", "empty", L.none);
   views.access.append(table, rowsEl.empty);
   // Baits
   main.append(tabs, views.access, views.baits, views.quar, views.settings);
 
-  const foot = el("footer", "glass");
+  const foot = el("footer", "glass"); foot.id = "foot";
   foot.append(
-    btn(L.test, "", () => api.run_test()),
+    Object.assign(btn(L.test, "", () => api.run_test()), { id: "btnTest" }),
     btn(L.scan, "", () => api.scan_pc()),
     btn(L.log, "", () => api.open_log()),
     btn(L.reset, "", () => api.reset_alarm()),
@@ -1298,6 +1320,83 @@ async function boot() {
   frozen = new Set(st.frozen); applyFrozen();
   document.body.classList.toggle("alarm", st.alarm);
   document.getElementById("pill").lastChild.textContent = st.alarm ? L.alarm : L.active;
+  intro(st);
+}
+/* ---------------------------------------------------------------- guided tour + what's new */
+// One step = a lit box around a part of the window plus a short explanation. tab: switch to that tab first.
+const TOUR = [
+  { text: "t1" },
+  { sel: "#stBaits", text: "t2" },
+  { sel: "#pill", text: "t3" },
+  { sel: "#thead", tab: "access", text: "t4" },
+  { sel: ".tabs", text: "t5" },
+  { sel: "#foot", text: "t6" },
+  { sel: "#help", text: "t8" },
+  { sel: "#btnTest", text: "t7", last: true },
+];
+// What changed per version; tour = steps for "Show me" (e.g. where a moved button is now). Newest last.
+const CHANGES = [
+  { v: "1.0.7", items: ["n107a", "n107b", "n107c"], tour: TOUR.slice(1) },
+];
+function newer(a, b) {
+  const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+function tour(steps) {  // Promise: true = finished, "test" = start the test, false = skipped
+  return new Promise(done => {
+    const block = el("div", "tour-block"), hole = el("div", "tour-hole"), card = el("div", "glass tour-card");
+    card.setAttribute("role", "dialog"); card.setAttribute("aria-modal", "true"); card.setAttribute("aria-live", "polite");
+    document.body.append(block, hole, card);
+    let i = 0;
+    const end = v => { document.removeEventListener("keydown", key, true); window.removeEventListener("resize", show);
+      block.remove(); hole.remove(); card.remove(); done(v); };
+    const go = d => { i = Math.min(steps.length - 1, Math.max(0, i + d)); show(); };
+    const key = e => { if (e.key === "Escape") { e.preventDefault(); end(false); }
+      else if (e.key === "ArrowRight") go(1); else if (e.key === "ArrowLeft") go(-1); };
+    function show() {
+      const s = steps[i], last = i === steps.length - 1;
+      if (s.tab) document.getElementById("tab-" + s.tab).click();
+      const t = s.sel && document.querySelector(s.sel);
+      card.textContent = "";
+      card.append(el("div", "tour-step", (i + 1) + " / " + steps.length), el("p", "", L[s.text]));
+      const bar = el("div", "modal-bar");
+      if (!last) bar.append(btn(L.tourSkip, "ghost", () => end(false)));
+      if (i) bar.append(btn(L.tourBack, "ghost", () => go(-1)));
+      if (last && s.text === "t7") bar.append(btn(L.test, "ghost", () => end("test")));
+      const next = btn(last ? L.tourDone : (s.sel ? L.tourNext : L.tourGo), "green", () => last ? end(true) : go(1));
+      bar.append(next); card.append(bar);
+      const W = innerWidth, H = innerHeight, pad = 6, cw = card.offsetWidth, ch = card.offsetHeight;
+      if (t) {
+        const r = t.getBoundingClientRect();
+        hole.classList.remove("center");
+        Object.assign(hole.style, { left: r.left - pad + "px", top: r.top - pad + "px", width: r.width + 2 * pad + "px", height: r.height + 2 * pad + "px" });
+        let top = r.bottom + pad + 12;
+        if (top + ch > H - 10) top = r.top - pad - 12 - ch;
+        if (top < 10) top = Math.min(H - ch - 10, Math.max(10, r.top + 20));  // box fills the window: card on top of it
+        card.style.left = Math.min(Math.max(10, r.left + r.width / 2 - cw / 2), W - cw - 10) + "px";
+        card.style.top = top + "px";
+      } else {
+        hole.classList.add("center");
+        Object.assign(hole.style, { left: W / 2 + "px", top: H / 2 + "px", width: "0px", height: "0px" });
+        card.style.left = (W - cw) / 2 + "px"; card.style.top = (H - ch) / 2 + "px";
+      }
+      next.focus();
+    }
+    document.addEventListener("keydown", key, true); window.addEventListener("resize", show);
+    show();
+  });
+}
+async function intro(st) {  // first start: welcome tour; after an update: what changed, with "Show me"
+  const seen = settings.seen_version;
+  if (seen === st.version) return;
+  settings.seen_version = st.version; api.mark_seen();
+  if (!seen) { if (await tour(TOUR) === "test") api.run_test(); return; }
+  const news = CHANGES.filter(c => newer(c.v, seen) && !newer(c.v, st.version));
+  const items = news.flatMap(c => c.items.map(k => "• " + L[k]));
+  const steps = news.flatMap(c => c.tour || []);
+  const v = await dialog(L.newIn + st.version + "\n\n" + (items.length ? items.join("\n") : L.nSmall), false, steps.length ? L.showMe : "");
+  if (v === "extra" && await tour(steps) === "test") api.run_test();
 }
 if (window.pywebview) start(); else window.addEventListener("pywebviewready", start);
 if (window.DEMO_API) start();

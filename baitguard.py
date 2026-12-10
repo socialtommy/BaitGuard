@@ -141,6 +141,7 @@ def install_dir(value=None):
 
 PROGRAM_DIR = install_dir()
 APP_DIR = os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "BaitGuard")
+WEBVIEW_DIR = os.path.join(APP_DIR, "webview")  # WebView2 profile of the admin window, not in the user-writable %TEMP%
 OLD_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA", "."), "BaitGuard")
 STATE = os.path.join(APP_DIR, "baits.json")
 LAST_SEEN = os.path.join(APP_DIR, "last_seen.txt")
@@ -261,12 +262,12 @@ SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")  # lives in the locked da
 DEFAULT_SETTINGS = {"reaction": "freeze", "block_internet": True, "guard_stores": True, "guard_clipboard": True,
                     "guard_autostart": True, "guard_dns": True, "guard_powershell": True, "full_scan": True,
                     "full_scan_days": 30, "log_info": True, "weekly_report": False, "quarantine": True,
-                    "guard_ransom": True, "language": "auto"}
+                    "guard_ransom": True, "language": "auto", "seen_version": ""}
 REACTIONS = ("freeze", "kill", "warn")
 LANGS = ("auto", "de", "en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")  # auto = Windows language
 SCAN_DAYS = (7, 14, 30)
 SETTINGS = dict(DEFAULT_SETTINGS)
-VERSION = "1.0.6"  # must match the git tag (v1.0.0)
+VERSION = "1.0.7"  # must match the git tag (v1.0.0)
 GITHUB_REPO = "socialtommy/BaitGuard"  # "owner/BaitGuard" - fill in after upload, otherwise update via the local script
 QUARANTINE_DIR = os.path.join(APP_DIR, "quarantine")  # locked data folder: admins only
 QUARANTINE = os.path.join(APP_DIR, "quarantine.json")
@@ -430,6 +431,11 @@ def log(line):
     if not SETTINGS["log_info"] and line.startswith(("Info:", "INFO:")):
         return
     os.makedirs(APP_DIR, exist_ok=True)
+    try:
+        if os.path.getsize(LOG) > 5_000_000:
+            os.replace(LOG, LOG + ".1")  # a flood of events must not fill the disk; one older file is kept
+    except OSError:
+        pass
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {line}\n")
 
@@ -2549,6 +2555,8 @@ class Watcher:
                 return  # setup/update killed the old BaitGuard (clean_exit lives in the admin folder)
             if not int(ev["data"].get("GrantedAccess") or "0", 0) & DANGEROUS_PROC_ACCESS:
                 return
+            if str(ev["data"].get("TargetProcessId", self.own_pid)) != str(self.own_pid):
+                return  # whoever starts a new BaitGuard.exe gets full rights on that child: normal, not an attack
             if in_system_dir(proc):
                 return  # csrss, svchost (UAC service), lsass open every new process with full rights
             if classify(ev["process"], ev["pid"], self.own_pid) == "signed":
@@ -4089,7 +4097,7 @@ def run_updater():
             # only BaitGuard's own step name (robocopy): other error texts come in English, details are in the log
             ui("fin(false,%s)" % json.dumps(f"{T[6]}: {e}" if isinstance(e, RuntimeError) and str(e) == "robocopy" else T[6]))
 
-    webview.start(work, private_mode=True)
+    webview.start(work, private_mode=True, storage_path=WEBVIEW_DIR + "-updater")  # runs while the old main window may still be open
 
 
 SHOW_EVENT = "Global\\BaitGuard-Show"
@@ -4139,6 +4147,9 @@ def run_gui():
     try:
         secure_data_dir()
         load_settings()
+        if not SETTINGS["seen_version"] and os.path.exists(STATE):
+            SETTINGS["seen_version"] = "1.0.6"  # installed before the tour existed: show what's new, not the welcome
+        new_version = SETTINGS["seen_version"] != VERSION  # first start or after an update: open the window once
         install_program()
         set_audit(True)  # set fully once at startup (also "Handle Manipulation")
         state, problems = install_baits()
@@ -4405,6 +4416,16 @@ def run_gui():
             elif what == "close":
                 hide_main()
             return "max" if is_zoomed() else "norm"
+
+        def mark_seen(self):
+            """Welcome tour / what's new was shown: do not open the window for this version again."""
+            if SETTINGS["seen_version"] != VERSION:
+                SETTINGS["seen_version"] = VERSION
+                try:
+                    save_json(SETTINGS_FILE, SETTINGS)
+                except OSError as e:
+                    log(f"Einstellungen nicht gespeichert: {e!r}")
+            return ""
 
         def set_language(self, value):
             if value not in LANGS:
@@ -4754,14 +4775,14 @@ def run_gui():
     def show_requests():
         """--show: show the window at startup (setup, Start menu) and later on request of a second instance.
         Without --show (autostart, per-minute task) BaitGuard stays silent in the tray."""
-        if "--show" in sys.argv:
+        if "--show" in sys.argv or new_version:
             k32.SetEvent(show_ev)
         while show_ev and not STOPPING.is_set():
             if k32.WaitForSingleObject(show_ev, 1000) == 0:
                 warm_done.wait(60)  # first start: otherwise the warm-up pushes the window away again afterwards
                 show_main()
     threading.Thread(target=_safe_thread, args=(show_requests,), daemon=True).start()
-    webview.start(private_mode=True)  # no own profile folder: Edge subprocesses must not write into APP_DIR
+    webview.start(private_mode=True, storage_path=WEBVIEW_DIR)  # admin-only profile: the user %TEMP% would allow junction tricks
 
 
 def shield_icon(alarm):
@@ -5208,6 +5229,10 @@ def selftest():
         w._process(acc, live=True)
         assert "BaitGuard" in w.q.get()["what"] and frozen[-1] == 902
         w._process(acc.replace("0x1<", "0x1000<").replace(">902<", ">903<"), live=True)  # query only
+        assert w.q.empty()
+        # starting a second BaitGuard.exe gives the starter full rights on that new process: no alarm
+        w._process(acc.replace(">902<", ">905<").replace("</EventData>",
+                   f'<Data Name="TargetProcessId">{w.own_pid + 1}</Data></EventData>'), live=True)
         assert w.q.empty()
         w.planned_stop = True  # setup killed BaitGuard as planned: no tamper alarm on replay
         w._process(acc.replace(">902<", ">904<"), live=False)

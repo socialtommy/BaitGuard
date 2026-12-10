@@ -108,7 +108,7 @@ def mock(lang):
             for r in DE_ROWS]
     return """
 window.CALLS = [];
-const settings = {reaction:"freeze",block_internet:true,guard_stores:true,guard_clipboard:true,guard_autostart:true,guard_dns:true,guard_powershell:true,full_scan:true,full_scan_days:30,log_info:true,weekly_report:false,quarantine:true,guard_ransom:true,language:"auto"};
+const settings = {seen_version:"1.0.0",reaction:"freeze",block_internet:true,guard_stores:true,guard_clipboard:true,guard_autostart:true,guard_dns:true,guard_powershell:true,full_scan:true,full_scan_days:30,log_info:true,weekly_report:false,quarantine:true,guard_ransom:true,language:"auto"};
 const rows = %ROWS%;
 const ok = v => async () => v;
 window.DEMO_API = {
@@ -117,7 +117,7 @@ window.DEMO_API = {
   reset_alarm: ok(), unblock_all: ok(), remove_all: ok(), run_update: ok(""), save_settings: ok(""), allow: ok(""), allowed: ok(["C:\\\\x\\\\backup.exe"]), unallow: ok(""),
   quarantine: ok([{id:"ab",path:"C:\\\\x\\\\evil.exe",time:"2026-12-05T14:22:03"}]), restore: ok(""), delete_quarantined: ok(""),
   bait_list: ok({kinds:{passwords:"Passwoerter.txt",codes:"2FA.txt",seed:"seed.txt",bank:"!Konto.csv",keepass:"!pw.kdbx",wallet:"wallet.dat"}, baits:[{path:"C:\\\\u\\\\Passwoerter.txt",movable:true}]}),
-  create_bait: ok("exists"), move_bait: ok("cancel"), delete_bait: ok(""), restore_baits: ok("")
+  mark_seen: ok(""), create_bait: ok("exists"), move_bait: ok("cancel"), delete_bait: ok(""), restore_baits: ok("")
 };""".replace("%ROWS%", json.dumps(rows)).replace("%LANG%", lang)
 
 
