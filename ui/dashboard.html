@@ -907,10 +907,10 @@ const T = {
   }
 };
 // Languages in the picker; missing texts of a language come in English
-// Always labeled in English: if "Auto" detects the wrong language, the switch can still be found
-const LANG_NAMES = [["auto", "Auto (Windows language)"], ["de", "German (Deutsch)"], ["en", "English"], ["es", "Spanish (Español)"],
-  ["fr", "French (Français)"], ["it", "Italian (Italiano)"], ["nl", "Dutch (Nederlands)"], ["pt", "Portuguese (Português)"],
-  ["pl", "Polish (Polski)"], ["tr", "Turkish (Türkçe)"], ["ru", "Russian (Русский)"]];
+// Each language in its own name: findable even if "Auto" picks the wrong language
+const LANG_NAMES = [["auto", "Auto (Windows)"], ["de", "Deutsch"], ["en", "English"], ["es", "Español"],
+  ["fr", "Français"], ["it", "Italiano"], ["nl", "Nederlands"], ["pt", "Português"],
+  ["pl", "Polski"], ["tr", "Türkçe"], ["ru", "Русский"]];
 const GUARDS = ["guard_stores", "guard_clipboard", "guard_autostart", "guard_dns", "guard_powershell", "guard_ransom"];
 let upd = null, L = T.de, api = null, lastId = 0, frozen = new Set(), settings = null, draft = null;
 const rowsEl = { tbody: null, empty: null };
@@ -969,7 +969,7 @@ function buildMain(st) {
   // Custom menu in glass style (the Windows select box cannot be colored); names always in English
   const dd = el("div", "dd");
   const cur = LANG_NAMES.find(([k]) => k === st.settings.language) || LANG_NAMES[0];
-  const langs = el("button", "langs", cur[1]); langs.title = "Language"; langs.setAttribute("aria-label", "Language");
+  const langs = el("button", "langs", cur[1]); const langWord = {de: "Sprache", en: "Language", es: "Idioma", fr: "Langue", it: "Lingua", nl: "Taal", pt: "Idioma", pl: "Język", tr: "Dil", ru: "Язык"}[L === T.en ? "en" : Object.keys(T).find(k => T[k] === L)] || "Language"; langs.title = langWord; langs.setAttribute("aria-label", langWord);
   langs.setAttribute("aria-haspopup", "listbox"); langs.setAttribute("aria-expanded", "false");
   const menu = el("div", "ddmenu"); menu.setAttribute("role", "listbox");
   const close = () => { menu.classList.remove("open"); langs.setAttribute("aria-expanded", "false"); document.removeEventListener("mousedown", outside, true); };
