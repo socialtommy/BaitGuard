@@ -266,7 +266,7 @@ REACTIONS = ("freeze", "kill", "warn")
 LANGS = ("auto", "de", "en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")  # auto = Windows language
 SCAN_DAYS = (7, 14, 30)
 SETTINGS = dict(DEFAULT_SETTINGS)
-VERSION = "1.0.5"  # must match the git tag (v1.0.0)
+VERSION = "1.0.6"  # must match the git tag (v1.0.0)
 GITHUB_REPO = "socialtommy/BaitGuard"  # "owner/BaitGuard" - fill in after upload, otherwise update via the local script
 QUARANTINE_DIR = os.path.join(APP_DIR, "quarantine")  # locked data folder: admins only
 QUARANTINE = os.path.join(APP_DIR, "quarantine.json")
@@ -1156,104 +1156,50 @@ def version_tuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
 
 
-EN = [  # event texts for the English UI (longer parts first)
-    ("wollte die Datei lesen – Windows hat es blockiert, nichts gestohlen",
-     "tried to read the file – Windows blocked it, nothing was stolen"),
-    ("wollte die Datei ändern – Windows hat es blockiert, die Datei ist unverändert",
-     "tried to change the file – Windows blocked it, the file is unchanged"),
-    ("wollte die Datei umbenennen, verschieben oder löschen – Windows hat es blockiert, die Datei ist unverändert",
-     "tried to rename, move or delete the file – Windows blocked it, the file is unchanged"),
-    ("wollte die Zugriffsrechte der Datei ändern – Windows hat es blockiert",
-     "tried to change the file's permissions – Windows blocked it"),
-    ("hat die Datei umbenannt, verschoben oder gelöscht", "renamed, moved or deleted the file"),
-    ("hat die Zugriffsrechte der Datei geändert", "changed the file's permissions"),
-    ("hat die Datei gelesen", "read the file"), ("hat die Datei geändert", "changed the file"),
-    ("Koeder fehlte (verschoben/geloescht) - neu ausgelegt, das Original wird weiter an seiner Datei-ID erkannt",
-     "bait was missing (moved/deleted) - planted again, the original is still recognised by its file ID"),
-    ("Koeder-Ordner wurde durch eine Verknuepfung (Junction) ersetzt - Angriff? Koeder wird nicht mehr angefasst",
-     "bait folder was replaced by a link (junction) - attack? The bait is no longer touched"),
-    ("gehoert jetzt einem echten Programm - Koeder dort entfernt", "now belongs to a real program - bait removed there"),
-    ("Sperre/Ueberwachung des Koeders war entfernt - wieder gesetzt", "bait lock/auditing was removed - restored"),
-    ("war ausgeschaltet - wieder eingeschaltet", "was turned off - turned back on"),
-    ("Versteckter Autostart ueber WMI angelegt: ", "Hidden autostart created via WMI: "),
-    ("(WMI-Autostart) ist Schadsoftware - Defender hat sie entfernt", "(WMI autostart) is malware - Defender removed it"),
-    (") ist Schadsoftware - Defender hat sie entfernt", ") is malware - Defender removed it"),
-    ("(Autostart ", "(autostart "), ("Ereignis-Verbraucher ", "Event consumer "),
-    (" - NICHT eingefroren (Skript-Programm). Warst du es nicht: Programm beenden und PC scannen",
-     " - NOT frozen (script program). If it wasn't you: kill the program and scan your PC"),
-    (" - typischer Versandweg von Datendieben. NICHT eingefroren. Kennst du das Programm nicht: beenden und PC scannen",
-     " - a typical exfiltration route of data thieves. NOT frozen. If you don't know the program: kill it and scan your PC"),
-    ("kontaktiert ", "contacts "),
-    ("hat Schadsoftware gefunden und entfernt - Details in Windows-Sicherheit > Schutzverlauf",
-     "found and removed malware - details in Windows Security > Protection history"),
-    ("hat Schadsoftware gefunden: ", "found malware: "), ("hat Schadsoftware entfernt/blockiert: ", "removed/blocked malware: "),
-    (" NICHT entfernen - PC neu starten und Offline-Scan", " - could not remove it, restart the PC and run an offline scan"),
-    ("konnte ", ""),
-    ("hat verdaechtiges Verhalten erkannt: ", "detected suspicious behaviour: "),
-    ("hat eine verdaechtige Aktion blockiert (Angriffsflaechen-Regel): ", "blocked a suspicious action (attack surface reduction rule): "),
-    ("Echtzeitschutz wurde AUSGESCHALTET (wenn du es nicht warst: Angriff!)", "Real-time protection was TURNED OFF (if it wasn't you: attack!)"),
-    ("Virensuche wurde ausgeschaltet", "Virus scanning was turned off"),
-    ("Manipulationsschutz hat einen Versuch blockiert, Defender abzuschalten", "Tamper protection blocked an attempt to turn off Defender"),
-    ("neue Ausnahme - dort sucht Defender nicht mehr nach Viren: ", "new exclusion - Defender no longer scans there: "),
-    ("Schutzfunktion abgeschaltet: ", "Protection feature turned off: "),
-    ("\n... und ", "\n... and "), (" weitere (siehe Protokoll)", " more (see log)"),
-    ("\nNicht verifiziert. Hast du gerade nichts installiert, ist das verdaechtig. Defender prueft die Dateien.",
-     "\nNot verified. If you didn't just install something, this is suspicious. Defender is checking the files."),
-    ("hat deine kopierte ", "swapped your copied "),
-    ("-Adresse gegen eine fremde ausgetauscht (Krypto-Dieb). Zwischenablage geleert - kopiere die Adresse neu und pruefe sie",
-     " address for someone else's (crypto thief). Clipboard cleared - copy the address again and check it"),
-    ("laeuft nicht - BaitGuard ist blind", "is not running - BaitGuard is blind"),
-    ("laeuft nicht mehr - Prozess-Ueberwachung ist blind (Angriff?)", "stopped running - process monitoring is blind (attack?)"),
-    ("wurde von aussen geaendert - zurueckgesetzt", "was changed from outside - restored"),
-    ("Windows-Ereignisprotokoll-Dienst", "Windows Event Log service"),
-    ("war kurz unterbrochen - neu verbunden", "was briefly interrupted - reconnected"),
-    ("war geloescht - wieder eingerichtet", "was deleted - set up again"), ("BaitGuard-Autostart", "BaitGuard autostart"),
-    ("wurde um ca. ", "was closed unexpectedly at about "),
-    (" Uhr unerwartet beendet (abgemeldet? sonst hat es jemand abgeschossen)", " (signed out? otherwise someone killed it)"),
-    ("Zielordner ist eine Verknuepfung - nicht wiederhergestellt", "target folder is a link - not restored"),
-    ("Ordner des eigenen Koeders gibt es nicht mehr - Koeder aus der Liste genommen",
-     "the folder of your own bait no longer exists - bait removed from the list"),
-    ("Am Originalort liegt schon eine Datei", "a file already exists at the original location"),
-    ("Update-Datei nicht gefunden:", "Update file not found:"), ("Einstellungen nicht gespeichert: ", "Settings not saved: "),
-    ("Checksum mismatch - update cancelled", "checksum mismatch - update cancelled"),
-    ("unsicherer Pfad im ZIP: ", "unsafe path in ZIP: "), ("BaitGuard.exe missing in the update", "BaitGuard.exe missing in update"),
-    ("nicht gefunden", "not found"),
-    ("nachgemeldet (BaitGuard lief nicht)", "reported late (BaitGuard was not running)"),
-    ("nur gewarnt (verifizierte App)", "warned only (verified app)"), ("nur gewarnt (Systemprozess)", "warned only (system process)"),
-    ("nur gewarnt (Einstellung)", "warned only (setting)"), ("Explorer neu gestartet (Fremdcode entfernt)", "Explorer restarted (injected code removed)"),
-    ("Programm war schon beendet", "program had already exited"),
-    (" + Starter eingefroren: ", " + launcher frozen: "), (" + Starter beendet: ", " + launcher killed: "),
-    ("Einfrieren fehlgeschlagen", "freeze failed"), ("EINGEFROREN", "FROZEN"), ("Internet gesperrt", "internet blocked"),
-    ("BEENDET", "KILLED"), ("Manipulation", "Tampering"),
-    ("verschoben/umbenannt/geloescht", "moved/renamed/deleted"), ("Rechte/Besitzer geaendert", "permissions/owner changed"),
-    ("veraendert/ueberschrieben", "modified/overwritten"), ("BLOCKIERT, nichts gestohlen", "BLOCKED, nothing stolen"),
-    ("gelesen", "read"), ("versucht BaitGuard zu beenden/anzuhalten/zu manipulieren", "tries to kill/suspend/tamper with BaitGuard"),
-    ("Verdaechtiger Befehl aus Ausfuehren-Dialog/Explorer (ClickFix?)", "Suspicious command from Run dialog/Explorer (ClickFix?)"),
-    ("liest echte Passwoerter/Cookies von", "reads real passwords/cookies of"),
-    ("PowerShell-Skript stiehlt Passwoerter/Cookies und sendet sie ins Internet", "PowerShell script steals passwords/cookies and sends them out"),
-    ("stiehlt Passwoerter/Cookies und sendet sie ins Internet", "steals passwords/cookies and sends them out"),
-    ("veraendert/loescht viele Dateien in kurzer Zeit", "changes/deletes many files in a short time"),
-    ("Ransomware?", "ransomware?"), ("wurde von aussen wieder aufgetaut - sofort beendet", "was resumed from outside - killed at once"),
-    ("von Defender als Schadsoftware bestaetigt - beendet und in Quarantaene", "confirmed as malware by Defender - killed and quarantined"),
-    ("neu eingetragen (startet bei jedem PC-Start)", "newly added (starts with every boot)"),
-    ("hat Schadsoftware gefunden und entfernt - Details in Windows-Sicherheit > Schutzverlauf",
-     "found and removed malware - details in Windows Security > Protection history"),
-    ("fertig - nichts gefunden", "done - nothing found"), ("laeuft (dauert einige Minuten) ...", "running (takes a few minutes) ..."),
-    ("nicht moeglich (Defender fehlt oder ist aus)", "not possible (Defender missing or off)"),
-    ("wurde geaendert (evtl. abgeschaltet)", "was changed (maybe turned off)"),
-    ("wurde geloescht - jemand verwischt Spuren", "was cleared - someone is covering tracks"),
-    ("Koeder fehlte (verschoben/geloescht) - neu ausgelegt", "bait was missing (moved/deleted) - planted again"),
-    ("harmlose Zugriffe geprueft", "harmless accesses checked"), ("Treffer in 7 Tagen", "hits in 7 days"),
-    ("alles ruhig", "all quiet"), ("Details im Protokoll", "details in the log"), ("Wochenbericht", "Weekly summary"),
-    ("Windows-Dateiueberwachung", "Windows file auditing"), ("Windows-Sicherheitsprotokoll", "Windows security log"),
-    ("Zwischenablage", "Clipboard"), ("Defender-Schnellscan", "Defender quick scan"), ("Defender-Vollscan", "Defender full scan"),
-    ("in Quarantaene", "quarantined"), ("Quarantaene", "quarantine"),
-    ("PowerShell-Skript", "PowerShell script"), ("Ueberwachung", "Monitoring"),
+EN = [  # event texts for the English UI; MORE_TEXT below adds the rest
+    ('wollte die Datei lesen – Windows hat es blockiert, nichts gestohlen', 'tried to read the file – Windows blocked it, nothing was stolen'),
+    ('wollte die Datei ändern – Windows hat es blockiert, die Datei ist unverändert', 'tried to change the file – Windows blocked it, the file is unchanged'),
+    ('wollte die Datei umbenennen, verschieben oder löschen – Windows hat es blockiert, die Datei ist unverändert', 'tried to rename, move or delete the file – Windows blocked it, the file is unchanged'),
+    ('wollte die Zugriffsrechte der Datei ändern – Windows hat es blockiert', "tried to change the file's permissions – Windows blocked it"),
+    ('hat die Datei umbenannt, verschoben oder gelöscht', 'renamed, moved or deleted the file'),
+    ('hat die Zugriffsrechte der Datei geändert', "changed the file's permissions"),
+    ('hat die Datei gelesen', 'read the file'),
+    ('hat die Datei geändert', 'changed the file'),
+    ('nachgemeldet (BaitGuard lief nicht)', 'reported late (BaitGuard was not running)'),
+    ('nur gewarnt (verifizierte App)', 'warned only (verified app)'),
+    ('nur gewarnt (Systemprozess)', 'warned only (system process)'),
+    ('nur gewarnt (Einstellung)', 'warned only (setting)'),
+    ('Explorer neu gestartet (Fremdcode entfernt)', 'Explorer restarted (injected code removed)'),
+    ('Einfrieren fehlgeschlagen', 'freeze failed'),
+    ('EINGEFROREN', 'FROZEN'),
+    ('Internet gesperrt', 'internet blocked'),
+    ('BEENDET', 'KILLED'),
+    ('Manipulation', 'Tampering'),
+    ('verschoben/umbenannt/geloescht', 'moved/renamed/deleted'),
+    ('Rechte/Besitzer geaendert', 'permissions/owner changed'),
+    ('veraendert/ueberschrieben', 'modified/overwritten'),
+    ('BLOCKIERT, nichts gestohlen', 'BLOCKED, nothing stolen'),
+    ('gelesen', 'read'),
+    ('versucht BaitGuard zu beenden/anzuhalten/zu manipulieren', 'tries to kill/suspend/tamper with BaitGuard'),
+    ('veraendert/loescht viele Dateien in kurzer Zeit', 'changes/deletes many files in a short time'),
+    ('neu eingetragen (startet bei jedem PC-Start)', 'newly added (starts with every boot)'),
+    ('fertig - nichts gefunden', 'done - nothing found'),
+    ('laeuft (dauert einige Minuten) ...', 'running (takes a few minutes) ...'),
+    ('harmlose Zugriffe geprueft', 'harmless accesses checked'),
+    ('Treffer in 7 Tagen', 'hits in 7 days'),
+    ('alles ruhig', 'all quiet'),
+    ('Details im Protokoll', 'details in the log'),
+    ('Wochenbericht', 'Weekly summary'),
+    ('Zwischenablage', 'Clipboard'),
+    ('Defender-Schnellscan', 'Defender quick scan'),
+    ('Defender-Vollscan', 'Defender full scan'),
+    ('in Quarantaene', 'quarantined'),
+    ('Quarantaene', 'quarantine'),
 ]
 
 
 # Common event texts in more languages (same order as EVENT_KEYS).
-# Everything missing here appears in English.
+# The other event texts are in MORE_TEXT below; the self-test fails if a language misses one.
 EVENT_KEYS = (
     "nachgemeldet (BaitGuard lief nicht)", "nur gewarnt (verifizierte App)", "nur gewarnt (Systemprozess)",
     "nur gewarnt (Einstellung)", "Explorer neu gestartet (Fremdcode entfernt)", "Einfrieren fehlgeschlagen",
@@ -1389,14 +1335,766 @@ for _lang, _texts in {
     ACCESS_I18N[_lang] = dict(zip([de for de, _ in EN[:8]], _texts, strict=True))
 
 
+# Every other text that can reach the user (events, log lines, results), in all languages.
+# {0}, {1} = variable parts (paths, names, numbers); a language may reorder them.
+MORE_LANGS = ("en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")
+MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
+    # ---- baits
+    ("Koeder fehlte (verschoben/geloescht) - neu ausgelegt, das Original wird weiter an seiner Datei-ID erkannt",
+     "bait was missing (moved/deleted) - planted again, the original is still recognised by its file ID",
+     "el cebo faltaba (movido/eliminado) - colocado de nuevo, el original se sigue reconociendo por su ID de archivo",
+     "l'appât manquait (déplacé/supprimé) - replacé, l'original reste reconnu par son ID de fichier",
+     "l'esca mancava (spostata/eliminata) - riposizionata, l'originale è ancora riconosciuto dal suo ID file",
+     "lokbestand ontbrak (verplaatst/verwijderd) - opnieuw geplaatst, het origineel wordt nog herkend aan zijn bestands-ID",
+     "a isca estava faltando (movida/excluída) - colocada de novo, a original continua reconhecida pelo ID do arquivo",
+     "brakowało przynęty (przeniesiona/usunięta) - umieszczona ponownie, oryginał nadal jest rozpoznawany po ID pliku",
+     "yem eksikti (taşındı/silindi) - yeniden yerleştirildi, orijinali dosya kimliğinden tanınmaya devam ediyor",
+     "приманка пропала (перемещена/удалена) - размещена заново, оригинал по-прежнему распознаётся по ID файла"),
+    ("Koeder fehlte (verschoben/geloescht) - neu ausgelegt", "bait was missing (moved/deleted) - planted again",
+     "el cebo faltaba (movido/eliminado) - colocado de nuevo", "l'appât manquait (déplacé/supprimé) - replacé",
+     "l'esca mancava (spostata/eliminata) - riposizionata", "lokbestand ontbrak (verplaatst/verwijderd) - opnieuw geplaatst",
+     "a isca estava faltando (movida/excluída) - colocada de novo",
+     "brakowało przynęty (przeniesiona/usunięta) - umieszczona ponownie", "yem eksikti (taşındı/silindi) - yeniden yerleştirildi",
+     "приманка пропала (перемещена/удалена) - размещена заново"),
+    ("Koeder-Ordner wurde durch eine Verknuepfung (Junction) ersetzt - Angriff? Koeder wird nicht mehr angefasst",
+     "bait folder was replaced by a link (junction) - attack? The bait is no longer touched",
+     "la carpeta del cebo fue reemplazada por un enlace (junction) - ¿ataque? El cebo ya no se toca",
+     "le dossier de l'appât a été remplacé par un lien (junction) - attaque ? L'appât n'est plus touché",
+     "la cartella dell'esca è stata sostituita da un collegamento (junction) - attacco? L'esca non viene più toccata",
+     "map van het lokbestand is vervangen door een koppeling (junction) - aanval? Het lokbestand wordt niet meer aangeraakt",
+     "a pasta da isca foi substituída por um link (junction) - ataque? A isca não é mais tocada",
+     "folder przynęty zastąpiono łączem (junction) - atak? Przynęta nie jest już dotykana",
+     "yem klasörü bir bağlantıyla (junction) değiştirildi - saldırı mı? Yeme artık dokunulmuyor",
+     "папку приманки заменили ссылкой (junction) - атака? Приманка больше не трогается"),
+    ("gehoert jetzt einem echten Programm - Koeder dort entfernt", "now belongs to a real program - bait removed there",
+     "ahora pertenece a un programa real - cebo eliminado allí",
+     "appartient maintenant à un vrai programme - appât retiré à cet endroit",
+     "ora appartiene a un programma reale - esca rimossa da lì", "hoort nu bij een echt programma - lokbestand daar verwijderd",
+     "agora pertence a um programa real - isca removida de lá", "należy teraz do prawdziwego programu - przynęta stamtąd usunięta",
+     "artık gerçek bir programa ait - oradaki yem kaldırıldı", "теперь принадлежит настоящей программе - приманка оттуда удалена"),
+    ("Sperre/Ueberwachung des Koeders war entfernt - wieder gesetzt", "bait lock/auditing was removed - restored",
+     "el bloqueo/la supervisión del cebo se había quitado - restablecido",
+     "le verrou/la surveillance de l'appât avait été retiré - rétabli",
+     "il blocco/monitoraggio dell'esca era stato rimosso - ripristinato",
+     "blokkering/bewaking van het lokbestand was verwijderd - opnieuw ingesteld",
+     "o bloqueio/monitoramento da isca tinha sido removido - restaurado", "blokadę/monitorowanie przynęty usunięto - przywrócono",
+     "yemin kilidi/izlemesi kaldırılmıştı - yeniden ayarlandı", "блокировка/наблюдение приманки было снято - восстановлено"),
+    ("Ordner des eigenen Koeders gibt es nicht mehr - Koeder aus der Liste genommen",
+     "the folder of your own bait no longer exists - bait removed from the list",
+     "la carpeta de tu cebo ya no existe - cebo quitado de la lista",
+     "le dossier de votre appât n'existe plus - appât retiré de la liste",
+     "la cartella della tua esca non esiste più - esca tolta dall'elenco",
+     "map van je eigen lokbestand bestaat niet meer - lokbestand uit de lijst gehaald",
+     "a pasta da sua isca não existe mais - isca retirada da lista",
+     "folder twojej przynęty już nie istnieje - przynętę usunięto z listy",
+     "kendi yeminin klasörü artık yok - yem listeden çıkarıldı", "папки вашей приманки больше нет - приманка убрана из списка"),
+    ("Eigener Koeder angelegt: ", "Custom bait created: ", "Cebo propio creado: ", "Appât personnel créé : ",
+     "Esca personale creata: ", "Eigen lokbestand aangemaakt: ", "Isca própria criada: ", "Utworzono własną przynętę: ",
+     "Kendi yemin oluşturuldu: ", "Создана своя приманка: "),
+    ("Koeder vom Benutzer entfernt: ", "Bait removed by the user: ", "Cebo eliminado por el usuario: ",
+     "Appât supprimé par l'utilisateur : ", "Esca rimossa dall'utente: ", "Lokbestand door de gebruiker verwijderd: ",
+     "Isca removida pelo usuário: ", "Przynęta usunięta przez użytkownika: ", "Yem kullanıcı tarafından kaldırıldı: ",
+     "Приманка удалена пользователем: "),
+    ("Koeder {0} nicht ausgelegt: ", "Bait {0} not planted: ", "Cebo {0} no colocado: ", "Appât {0} non placé : ",
+     "Esca {0} non posizionata: ", "Lokbestand {0} niet geplaatst: ", "Isca {0} não colocada: ",
+     "Nie umieszczono przynęty {0}: ", "Yem {0} yerleştirilemedi: ", "Приманка {0} не размещена: "),
+    ("Koeder-Aenderung fehlgeschlagen: ", "Bait change failed: ", "Error al cambiar el cebo: ",
+     "Échec de la modification de l'appât : ", "Modifica dell'esca non riuscita: ", "Wijziging van lokbestand mislukt: ",
+     "Falha ao alterar a isca: ", "Zmiana przynęty nie powiodła się: ", "Yem değişikliği başarısız: ",
+     "Не удалось изменить приманку: "),
+    ("Test abgebrochen - verdaechtiger Koederpfad: ", "Test cancelled - suspicious bait path: ",
+     "Prueba cancelada - ruta de cebo sospechosa: ", "Test annulé - chemin d'appât suspect : ",
+     "Test annullato - percorso dell'esca sospetto: ", "Test afgebroken - verdacht pad van lokbestand: ",
+     "Teste cancelado - caminho de isca suspeito: ", "Test przerwany - podejrzana ścieżka przynęty: ",
+     "Test iptal edildi - şüpheli yem yolu: ", "Тест отменён - подозрительный путь приманки: "),
+    ("Gestartet, {0} Koeder", "Started, {0} baits", "Iniciado, {0} cebos", "Démarré, {0} appâts", "Avviato, {0} esche",
+     "Gestart, {0} lokbestanden", "Iniciado, {0} iscas", "Uruchomiono, przynęty: {0}", "Başlatıldı, {0} yem",
+     "Запущено, приманок: {0}"),
+    ("Datenordner gehoerte nicht Administratoren - Inhalt wird verworfen (moegliche Vorab-Manipulation)",
+     "Data folder was not owned by Administrators - content discarded (possible prior tampering)",
+     "La carpeta de datos no pertenecía a Administradores - se descarta el contenido (posible manipulación previa)",
+     "Le dossier de données n'appartenait pas aux Administrateurs - contenu supprimé (manipulation préalable possible)",
+     "La cartella dati non apparteneva agli Amministratori - contenuto scartato (possibile manomissione precedente)",
+     "Gegevensmap was geen eigendom van Administrators - inhoud verwijderd (mogelijke eerdere manipulatie)",
+     "A pasta de dados não pertencia aos Administradores - conteúdo descartado (possível adulteração prévia)",
+     "Folder danych nie należał do Administratorów - zawartość odrzucono (możliwa wcześniejsza manipulacja)",
+     "Veri klasörü Yöneticiler'e ait değildi - içerik atıldı (önceden kurcalanmış olabilir)",
+     "Папка данных не принадлежала администраторам - содержимое удалено (возможна предварительная подмена)"),
+    # ---- monitoring and self-check
+    ("war ausgeschaltet - wieder eingeschaltet", "was turned off - turned back on", "estaba desactivada - activada de nuevo",
+     "était désactivé - réactivé", "era disattivato - riattivato", "was uitgeschakeld - weer ingeschakeld",
+     "estava desligada - ligada novamente", "była wyłączona - ponownie włączona", "kapatılmıştı - yeniden açıldı",
+     "было выключено - снова включено"),
+    ("laeuft nicht - BaitGuard ist blind", "is not running - BaitGuard is blind", "no está en marcha - BaitGuard está ciego",
+     "ne fonctionne pas - BaitGuard est aveugle", "non è in esecuzione - BaitGuard è cieco", "draait niet - BaitGuard is blind",
+     "não está em execução - o BaitGuard está cego", "nie działa - BaitGuard jest ślepy", "çalışmıyor - BaitGuard kör",
+     "не работает - BaitGuard ничего не видит"),
+    ("laeuft nicht mehr - Prozess-Ueberwachung ist blind (Angriff?)", "stopped running - process monitoring is blind (attack?)",
+     "ya no está en marcha - la supervisión de procesos está ciega (¿ataque?)",
+     "ne fonctionne plus - la surveillance des processus est aveugle (attaque ?)",
+     "non è più in esecuzione - il monitoraggio dei processi è cieco (attacco?)",
+     "draait niet meer - procesbewaking is blind (aanval?)",
+     "parou de executar - o monitoramento de processos está cego (ataque?)",
+     "przestał działać - monitorowanie procesów jest ślepe (atak?)", "artık çalışmıyor - işlem izleme kör (saldırı mı?)",
+     "больше не работает - наблюдение за процессами ослепло (атака?)"),
+    ("wurde von aussen geaendert - zurueckgesetzt", "was changed from outside - restored", "fue modificado desde fuera - restablecido",
+     "a été modifié de l'extérieur - rétabli", "è stato modificato dall'esterno - ripristinato",
+     "is van buitenaf gewijzigd - teruggezet", "foi alterado de fora - restaurado", "został zmieniony z zewnątrz - przywrócono",
+     "dışarıdan değiştirildi - geri alındı", "изменён извне - восстановлен"),
+    ("Windows-Ereignisprotokoll-Dienst", "Windows Event Log service", "Servicio Registro de eventos de Windows",
+     "Service Journal d'événements Windows", "Servizio Registro eventi di Windows", "Windows-gebeurtenislogboekservice",
+     "Serviço Log de Eventos do Windows", "Usługa Dziennik zdarzeń systemu Windows", "Windows Olay Günlüğü hizmeti",
+     "Служба журнала событий Windows"),
+    ("war kurz unterbrochen - neu verbunden", "was briefly interrupted - reconnected", "se interrumpió brevemente - reconectado",
+     "a été brièvement interrompue - reconnectée", "è stato interrotto brevemente - riconnesso",
+     "was even onderbroken - opnieuw verbonden", "foi interrompido brevemente - reconectado",
+     "zostało na chwilę przerwane - połączono ponownie", "kısa süre kesildi - yeniden bağlandı",
+     "ненадолго прерывалось - подключено заново"),
+    ("war geloescht - wieder eingerichtet", "was deleted - set up again", "había sido eliminado - configurado de nuevo",
+     "avait été supprimé - recréé", "era stato eliminato - ricreato", "was verwijderd - opnieuw ingesteld",
+     "tinha sido excluído - configurado novamente", "został usunięty - skonfigurowano ponownie", "silinmişti - yeniden kuruldu",
+     "был удалён - настроен заново"),
+    ("BaitGuard-Autostart", "BaitGuard autostart", "Inicio automático de BaitGuard", "Démarrage automatique de BaitGuard",
+     "Avvio automatico di BaitGuard", "BaitGuard-autostart", "Inicialização automática do BaitGuard", "Autostart BaitGuard",
+     "BaitGuard otomatik başlatma", "Автозапуск BaitGuard"),
+    ("wurde um ca. {0} Uhr unerwartet beendet (abgemeldet? sonst hat es jemand abgeschossen)",
+     "was closed unexpectedly at about {0} (signed out? otherwise someone killed it)",
+     "se cerró inesperadamente hacia las {0} (¿cerraste sesión? si no, alguien lo finalizó)",
+     "a été arrêté de façon inattendue vers {0} (déconnexion ? sinon quelqu'un l'a tué)",
+     "è stato chiuso inaspettatamente verso le {0} (disconnessione? altrimenti qualcuno lo ha terminato)",
+     "is rond {0} onverwacht afgesloten (afgemeld? anders heeft iemand het beëindigd)",
+     "foi fechado inesperadamente por volta das {0} (saiu da sessão? senão alguém o encerrou)",
+     "został nieoczekiwanie zamknięty około {0} (wylogowanie? inaczej ktoś go zabił)",
+     "{0} civarında beklenmedik şekilde kapandı (oturum mu kapatıldı? değilse biri sonlandırdı)",
+     "неожиданно завершился около {0} (выход из системы? иначе его кто-то убил)"),
+    ("wurde geaendert (evtl. abgeschaltet)", "was changed (maybe turned off)", "fue modificada (quizá desactivada)",
+     "a été modifiée (peut-être désactivée)", "è stata modificata (forse disattivata)", "is gewijzigd (mogelijk uitgeschakeld)",
+     "foi alterada (talvez desligada)", "została zmieniona (może wyłączona)", "değiştirildi (kapatılmış olabilir)",
+     "изменён (возможно, отключён)"),
+    ("wurde geloescht - jemand verwischt Spuren", "was cleared - someone is covering tracks", "fue borrado - alguien está borrando huellas",
+     "a été effacé - quelqu'un efface ses traces", "è stato cancellato - qualcuno sta cancellando le tracce",
+     "is gewist - iemand wist zijn sporen", "foi apagado - alguém está apagando rastros", "został wyczyszczony - ktoś zaciera ślady",
+     "silindi - biri izlerini siliyor", "очищен - кто-то заметает следы"),
+    ("Windows-Dateiueberwachung", "Windows file auditing", "Auditoría de archivos de Windows", "Audit des fichiers Windows",
+     "Controllo file di Windows", "Windows-bestandscontrole", "Auditoria de arquivos do Windows", "Inspekcja plików Windows",
+     "Windows dosya denetimi", "Аудит файлов Windows"),
+    ("Windows-Sicherheitsprotokoll", "Windows security log", "Registro de seguridad de Windows", "Journal de sécurité Windows",
+     "Registro di sicurezza di Windows", "Windows-beveiligingslogboek", "Log de segurança do Windows", "Dziennik zabezpieczeń Windows",
+     "Windows güvenlik günlüğü", "Журнал безопасности Windows"),
+    ("Ueberwachung", "Monitoring", "Supervisión", "Surveillance", "Monitoraggio", "Bewaking", "Monitoramento", "Monitorowanie",
+     "İzleme", "Мониторинг"),
+    ("Ueberwachung fuer {0} nicht moeglich: ", "Monitoring of {0} not possible: ", "No es posible supervisar {0}: ",
+     "Surveillance de {0} impossible : ", "Monitoraggio di {0} non possibile: ", "Bewaking van {0} niet mogelijk: ",
+     "Não é possível monitorar {0}: ", "Monitorowanie {0} niemożliwe: ", "{0} izlenemiyor: ", "Наблюдение за {0} невозможно: "),
+    ("Ueberwachung von {0} nicht entfernt: ", "Monitoring of {0} not removed: ", "Supervisión de {0} no eliminada: ",
+     "Surveillance de {0} non retirée : ", "Monitoraggio di {0} non rimosso: ", "Bewaking van {0} niet verwijderd: ",
+     "Monitoramento de {0} não removido: ", "Nie usunięto monitorowania {0}: ", "{0} izlemesi kaldırılamadı: ",
+     "Наблюдение за {0} не снято: "),
+    ("Selbstpruefung fehlgeschlagen: ", "Self-check failed: ", "Error en la autocomprobación: ", "Échec de l'autovérification : ",
+     "Autocontrollo non riuscito: ", "Zelfcontrole mislukt: ", "Falha na autoverificação: ", "Samokontrola nie powiodła się: ",
+     "Öz denetim başarısız: ", "Ошибка самопроверки: "),
+    ("Zusatzpruefung fehlgeschlagen: ", "Additional check failed: ", "Error en la comprobación adicional: ",
+     "Échec de la vérification supplémentaire : ", "Controllo aggiuntivo non riuscito: ", "Extra controle mislukt: ",
+     "Falha na verificação adicional: ", "Dodatkowe sprawdzanie nie powiodło się: ", "Ek denetim başarısız: ",
+     "Ошибка дополнительной проверки: "),
+    ("auditpol zuruecksetzen fehlgeschlagen: ", "Resetting auditpol failed: ", "Error al restablecer auditpol: ",
+     "Échec de la réinitialisation d'auditpol : ", "Ripristino di auditpol non riuscito: ", "auditpol terugzetten mislukt: ",
+     "Falha ao redefinir o auditpol: ", "Nie udało się zresetować auditpol: ", "auditpol sıfırlanamadı: ",
+     "Не удалось сбросить auditpol: "),
+    ("Fehler beim Nachmelden: ", "Error while reporting missed events: ", "Error al notificar eventos perdidos: ",
+     "Erreur lors du signalement des événements manqués : ", "Errore nella segnalazione degli eventi persi: ",
+     "Fout bij het melden van gemiste gebeurtenissen: ", "Erro ao notificar eventos perdidos: ",
+     "Błąd podczas zgłaszania pominiętych zdarzeń: ", "Kaçırılan olaylar bildirilirken hata: ",
+     "Ошибка при передаче пропущенных событий: "),
+    ("Nachmelden fehlgeschlagen: ", "Reporting missed events failed: ", "Fallo al notificar eventos perdidos: ",
+     "Échec du signalement des événements manqués : ", "Segnalazione degli eventi persi non riuscita: ",
+     "Melden van gemiste gebeurtenissen mislukt: ", "Falha ao notificar eventos perdidos: ",
+     "Zgłaszanie pominiętych zdarzeń nie powiodło się: ", "Kaçırılan olaylar bildirilemedi: ",
+     "Не удалось передать пропущенные события: "),
+    ("Fehler im Ereignis-Handler: ", "Error in event handler: ", "Error en el controlador de eventos: ",
+     "Erreur dans le gestionnaire d'événements : ", "Errore nel gestore eventi: ", "Fout in gebeurtenisverwerking: ",
+     "Erro no manipulador de eventos: ", "Błąd w obsłudze zdarzeń: ", "Olay işleyicisinde hata: ", "Ошибка в обработчике событий: "),
+    ("Ereignisse (10 min): ", "Events (10 min): ", "Eventos (10 min): ", "Événements (10 min) : ", "Eventi (10 min): ",
+     "Gebeurtenissen (10 min): ", "Eventos (10 min): ", "Zdarzenia (10 min): ", "Olaylar (10 dk): ", "События (10 мин): "),
+    ("Haengende/angehaltene Instanz (PID {0}) ersetzt - Schutz uebernimmt diese Instanz",
+     "Hung/suspended instance (PID {0}) replaced - this instance takes over protection",
+     "Instancia bloqueada/suspendida (PID {0}) reemplazada - esta instancia asume la protección",
+     "Instance bloquée/suspendue (PID {0}) remplacée - cette instance prend le relais de la protection",
+     "Istanza bloccata/sospesa (PID {0}) sostituita - questa istanza assume la protezione",
+     "Vastgelopen/gepauzeerde instantie (PID {0}) vervangen - deze instantie neemt de beveiliging over",
+     "Instância travada/suspensa (PID {0}) substituída - esta instância assume a proteção",
+     "Zawieszona/wstrzymana instancja (PID {0}) zastąpiona - ta instancja przejmuje ochronę",
+     "Takılan/askıya alınan örnek (PID {0}) değiştirildi - korumayı bu örnek devralıyor",
+     "Зависший/приостановленный экземпляр (PID {0}) заменён - защиту берёт этот экземпляр"),
+    ("Startzeit: Schutz aktiv nach ", "Startup time: protection active after ", "Tiempo de inicio: protección activa tras ",
+     "Temps de démarrage : protection active après ", "Tempo di avvio: protezione attiva dopo ",
+     "Opstarttijd: bescherming actief na ", "Tempo de inicialização: proteção ativa após ", "Czas startu: ochrona aktywna po ",
+     "Başlangıç süresi: koruma etkin, süre ", "Время запуска: защита активна через "),
+    (" s, Dashboard bereit nach ", " s, dashboard ready after ", " s, panel listo tras ", " s, tableau de bord prêt après ",
+     " s, dashboard pronta dopo ", " s, dashboard klaar na ", " s, painel pronto após ", " s, panel gotowy po ",
+     " sn, panel hazır, süre ", " с, панель готова через "),
+    # ---- event and report words
+    ("Info", "Info", "Info", "Info", "Info", "Info", "Info", "Info", "Bilgi", "Инфо"),
+    ("INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "BİLGİ", "ИНФО"),
+    ("MANIPULATION", "TAMPERING", "MANIPULACIÓN", "MANIPULATION", "MANOMISSIONE", "MANIPULATIE", "ADULTERAÇÃO",
+     "MANIPULACJA", "KURCALAMA", "ВМЕШАТЕЛЬСТВО"),
+    (") hat ", "): ", "): ", ") : ", "): ", "): ", "): ", "): ", "): ", "): "),
+    (" - Reaktion ", " - reaction ", " - reacción ", " - réaction ", " - reazione ", " - reactie ", " - reação ",
+     " - reakcja ", " - tepki ", " - реакция "),
+    (" (immer erlaubt)", " (always allowed)", " (siempre permitido)", " (toujours autorisé)", " (sempre consentito)",
+     " (altijd toegestaan)", " (sempre permitido)", " (zawsze dozwolone)", " (her zaman izinli)", " (всегда разрешено)"),
+    (" + Starter eingefroren: ", " + launcher frozen: ", " + lanzador congelado: ", " + lanceur gelé : ",
+     " + programma di avvio congelato: ", " + startprogramma bevroren: ", " + iniciador congelado: ",
+     " + program uruchamiający zamrożony: ", " + başlatıcı donduruldu: ", " + запускающий процесс заморожен: "),
+    (" + Starter beendet: ", " + launcher killed: ", " + lanzador finalizado: ", " + lanceur arrêté : ",
+     " + programma di avvio terminato: ", " + startprogramma beëindigd: ", " + iniciador encerrado: ",
+     " + program uruchamiający zakończony: ", " + başlatıcı sonlandırıldı: ", " + запускающий процесс завершён: "),
+    ("Starter von PID {0} mit eingefroren: ", "Launcher of PID {0} frozen too: ", "Lanzador del PID {0} también congelado: ",
+     "Lanceur du PID {0} gelé aussi : ", "Programma di avvio del PID {0} congelato anch'esso: ",
+     "Startprogramma van PID {0} ook bevroren: ", "Iniciador do PID {0} também congelado: ",
+     "Program uruchamiający PID {0} również zamrożony: ", "PID {0} başlatıcısı da donduruldu: ",
+     "Запускающий процесс PID {0} тоже заморожен: "),
+    ("Programm war schon beendet", "program had already exited", "el programa ya había terminado",
+     "le programme s'était déjà arrêté", "il programma era già terminato", "programma was al afgesloten",
+     "o programa já tinha encerrado", "program już się zakończył", "program zaten kapanmıştı", "программа уже завершилась"),
+    ("Zugriff verweigert", "Access denied", "Acceso denegado", "Accès refusé", "Accesso negato", "Toegang geweigerd",
+     "Acesso negado", "Odmowa dostępu", "Erişim reddedildi", "Доступ запрещён"),
+    ("wurde von aussen wieder aufgetaut - sofort beendet", "was resumed from outside - killed at once",
+     "fue reanudado desde fuera - finalizado de inmediato", "a été dégelé de l'extérieur - arrêté immédiatement",
+     "è stato scongelato dall'esterno - terminato subito", "is van buitenaf weer ontdooid - direct beëindigd",
+     "foi descongelado de fora - encerrado na hora", "został odmrożony z zewnątrz - natychmiast zakończony",
+     "dışarıdan çözüldü - hemen sonlandırıldı", "был разморожен извне - сразу завершён"),
+    ("Verdaechtiger Befehl aus Ausfuehren-Dialog/Explorer (ClickFix?)", "Suspicious command from Run dialog/Explorer (ClickFix?)",
+     "Comando sospechoso desde el cuadro Ejecutar/Explorer (¿ClickFix?)",
+     "Commande suspecte depuis la boîte Exécuter/l'Explorateur (ClickFix ?)",
+     "Comando sospetto dalla finestra Esegui/Esplora file (ClickFix?)",
+     "Verdachte opdracht uit dialoogvenster Uitvoeren/Verkenner (ClickFix?)",
+     "Comando suspeito da caixa Executar/Explorador (ClickFix?)", "Podejrzane polecenie z okna Uruchom/Eksploratora (ClickFix?)",
+     "Çalıştır iletişim kutusundan/Gezgin'den şüpheli komut (ClickFix?)",
+     "Подозрительная команда из окна «Выполнить»/Проводника (ClickFix?)"),
+    ("liest echte Passwoerter/Cookies von", "reads real passwords/cookies of", "lee contraseñas/cookies reales de",
+     "lit de vrais mots de passe/cookies de", "legge password/cookie reali di", "leest echte wachtwoorden/cookies van",
+     "lê senhas/cookies reais de", "odczytuje prawdziwe hasła/ciasteczka z", "gerçek parolaları/çerezleri okuyor:",
+     "читает настоящие пароли/cookie из"),
+    (" - NICHT eingefroren (Skript-Programm). Warst du es nicht: Programm beenden und PC scannen",
+     " - NOT frozen (script program). If it wasn't you: kill the program and scan your PC",
+     " - NO congelado (programa de script). Si no fuiste tú: cierra el programa y analiza el PC",
+     " - PAS gelé (programme de script). Si ce n'était pas vous : arrêtez le programme et analysez le PC",
+     " - NON congelato (programma di script). Se non sei stato tu: chiudi il programma e scansiona il PC",
+     " - NIET bevroren (scriptprogramma). Was jij het niet: programma beëindigen en pc scannen",
+     " - NÃO congelado (programa de script). Se não foi você: encerre o programa e verifique o PC",
+     " - NIE zamrożono (program skryptowy). Jeśli to nie ty: zamknij program i przeskanuj PC",
+     " - DONDURULMADI (betik programı). Sen değilsen: programı kapat ve bilgisayarı tara",
+     " - НЕ заморожено (программа-сценарий). Если это не вы: завершите программу и проверьте ПК"),
+    (" liest {0} (erlaubt)", " reads {0} (allowed)", " lee {0} (permitido)", " lit {0} (autorisé)", " legge {0} (consentito)",
+     " leest {0} (toegestaan)", " lê {0} (permitido)", " odczytuje {0} (dozwolone)", " {0} okuyor (izinli)",
+     " читает {0} (разрешено)"),
+    (" liest die Festplatte roh (", " reads the disk directly (", " lee el disco en bruto (", " lit le disque en accès brut (",
+     " legge il disco in modo diretto (", " leest de schijf rechtstreeks (", " lê o disco diretamente (",
+     " odczytuje dysk bezpośrednio (", " diski doğrudan okuyor (", " читает диск напрямую ("),
+    ("kontaktiert ", "contacts ", "contacta con ", "contacte ", "contatta ", "maakt contact met ", "contata ", "łączy się z ",
+     "şuna bağlanıyor: ", "обращается к "),
+    (" - typischer Versandweg von Datendieben. NICHT eingefroren. Kennst du das Programm nicht: beenden und PC scannen",
+     " - a typical exfiltration route of data thieves. NOT frozen. If you don't know the program: kill it and scan your PC",
+     " - vía típica de envío de los ladrones de datos. NO congelado. Si no conoces el programa: ciérralo y analiza el PC",
+     " - voie d'envoi typique des voleurs de données. PAS gelé. Si vous ne connaissez pas le programme : arrêtez-le et analysez le PC",
+     " - via tipica di invio dei ladri di dati. NON congelato. Se non conosci il programma: chiudilo e scansiona il PC",
+     " - typische verzendroute van datadieven. NIET bevroren. Ken je het programma niet: beëindigen en pc scannen",
+     " - rota típica de envio de ladrões de dados. NÃO congelado. Se você não conhece o programa: encerre-o e verifique o PC",
+     " - typowa droga wysyłki złodziei danych. NIE zamrożono. Jeśli nie znasz programu: zamknij go i przeskanuj PC",
+     " - veri hırsızlarının tipik gönderim yolu. DONDURULMADI. Programı tanımıyorsan: kapat ve bilgisayarı tara",
+     " - типичный канал отправки у похитителей данных. НЕ заморожено. Если не знаете программу: завершите её и проверьте ПК"),
+    (") fragt {0} ab", ") queries {0}", ") consulta {0}", ") interroge {0}", ") interroga {0}", ") vraagt {0} op",
+     ") consulta {0}", ") odpytuje {0}", ") {0} adresini sorguluyor", ") запрашивает {0}"),
+    ("veraendert/loescht viele Dateien in kurzer Zeit ({0} in {1} s) - Ransomware?",
+     "changes/deletes many files in a short time ({0} in {1} s) - ransomware?",
+     "cambia/borra muchos archivos en poco tiempo ({0} en {1} s) - ¿ransomware?",
+     "modifie/supprime beaucoup de fichiers en peu de temps ({0} en {1} s) - rançongiciel ?",
+     "modifica/elimina molti file in poco tempo ({0} in {1} s) - ransomware?",
+     "wijzigt/verwijdert veel bestanden in korte tijd ({0} in {1} s) - ransomware?",
+     "altera/exclui muitos arquivos em pouco tempo ({0} em {1} s) - ransomware?",
+     "zmienia/usuwa wiele plików w krótkim czasie ({0} w {1} s) - ransomware?",
+     "kısa sürede çok sayıda dosyayı değiştiriyor/siliyor ({1} sn'de {0}) - fidye yazılımı?",
+     "изменяет/удаляет много файлов за короткое время ({0} за {1} с) - программа-вымогатель?"),
+    ("Ransomware?", "ransomware?", "¿ransomware?", "rançongiciel ?", "ransomware?", "ransomware?", "ransomware?", "ransomware?",
+     "fidye yazılımı?", "программа-вымогатель?"),
+    ("PowerShell-Skript stiehlt Passwoerter/Cookies und sendet sie ins Internet",
+     "PowerShell script steals passwords/cookies and sends them out",
+     "Un script de PowerShell roba contraseñas/cookies y las envía a Internet",
+     "Un script PowerShell vole des mots de passe/cookies et les envoie sur Internet",
+     "Uno script PowerShell ruba password/cookie e li invia su Internet",
+     "PowerShell-script steelt wachtwoorden/cookies en stuurt ze naar internet",
+     "Script do PowerShell rouba senhas/cookies e os envia para a Internet",
+     "Skrypt PowerShell kradnie hasła/ciasteczka i wysyła je do internetu",
+     "PowerShell betiği parolaları/çerezleri çalıp internete gönderiyor",
+     "Сценарий PowerShell крадёт пароли/cookie и отправляет их в интернет"),
+    ("stiehlt Passwoerter/Cookies und sendet sie ins Internet", "steals passwords/cookies and sends them out",
+     "roba contraseñas/cookies y las envía a Internet", "vole des mots de passe/cookies et les envoie sur Internet",
+     "ruba password/cookie e li invia su Internet", "steelt wachtwoorden/cookies en stuurt ze naar internet",
+     "rouba senhas/cookies e os envia para a Internet", "kradnie hasła/ciasteczka i wysyła je do internetu",
+     "parolaları/çerezleri çalıp internete gönderiyor", "крадёт пароли/cookie и отправляет их в интернет"),
+    ("PowerShell-Skript", "PowerShell script", "Script de PowerShell", "Script PowerShell", "Script PowerShell",
+     "PowerShell-script", "Script do PowerShell", "Skrypt PowerShell", "PowerShell betiği", "Сценарий PowerShell"),
+    ("hat deine kopierte {0}-Adresse gegen eine fremde ausgetauscht (Krypto-Dieb). Zwischenablage geleert - kopiere die "
+     "Adresse neu und pruefe sie",
+     "swapped your copied {0} address for someone else's (crypto thief). Clipboard cleared - copy the address again and check it",
+     "cambió tu dirección {0} copiada por otra ajena (ladrón de criptomonedas). Portapapeles vaciado - copia la dirección "
+     "de nuevo y compruébala",
+     "a remplacé votre adresse {0} copiée par une autre (voleur de cryptomonnaie). Presse-papiers vidé - copiez à nouveau "
+     "l'adresse et vérifiez-la",
+     "ha sostituito il tuo indirizzo {0} copiato con uno estraneo (ladro di criptovalute). Appunti svuotati - copia di nuovo "
+     "l'indirizzo e controllalo",
+     "heeft je gekopieerde {0}-adres vervangen door een vreemd adres (cryptodief). Klembord geleegd - kopieer het adres "
+     "opnieuw en controleer het",
+     "trocou o endereço {0} que você copiou por outro (ladrão de criptomoedas). Área de transferência limpa - copie o "
+     "endereço de novo e confira",
+     "podmienił skopiowany adres {0} na cudzy (złodziej kryptowalut). Schowek wyczyszczony - skopiuj adres ponownie i sprawdź go",
+     "kopyaladığın {0} adresini başkasınınkiyle değiştirdi (kripto hırsızı). Pano temizlendi - adresi yeniden kopyala "
+     "ve kontrol et",
+     "подменил скопированный адрес {0} на чужой (криптовор). Буфер обмена очищен - скопируйте адрес заново и проверьте его"),
+    ("Zwischenablage-Pruefung fehlgeschlagen: ", "Clipboard check failed: ", "Error en la comprobación del portapapeles: ",
+     "Échec de la vérification du presse-papiers : ", "Controllo degli appunti non riuscito: ", "Klembordcontrole mislukt: ",
+     "Falha na verificação da área de transferência: ", "Sprawdzanie schowka nie powiodło się: ", "Pano denetimi başarısız: ",
+     "Ошибка проверки буфера обмена: "),
+    ("Zwischenablage-Ereignisse nicht verfuegbar, frage stattdessen ab: ", "Clipboard events not available, polling instead: ",
+     "Eventos del portapapeles no disponibles, se consulta periódicamente: ",
+     "Événements du presse-papiers indisponibles, interrogation régulière à la place : ",
+     "Eventi degli appunti non disponibili, controllo periodico: ",
+     "Klembordgebeurtenissen niet beschikbaar, in plaats daarvan periodiek opvragen: ",
+     "Eventos da área de transferência indisponíveis, consultando periodicamente: ",
+     "Zdarzenia schowka niedostępne, zamiast tego odpytywanie: ",
+     "Pano olayları kullanılamıyor, bunun yerine düzenli sorgulanıyor: ",
+     "События буфера обмена недоступны, вместо этого опрос: "),
+    # ---- WMI and autostart
+    ("Versteckter Autostart ueber WMI angelegt: ", "Hidden autostart created via WMI: ",
+     "Inicio automático oculto creado mediante WMI: ", "Démarrage automatique caché créé via WMI : ",
+     "Avvio automatico nascosto creato tramite WMI: ", "Verborgen autostart via WMI aangemaakt: ",
+     "Inicialização automática oculta criada via WMI: ", "Ukryty autostart utworzony przez WMI: ",
+     "WMI üzerinden gizli otomatik başlatma oluşturuldu: ", "Скрытый автозапуск создан через WMI: "),
+    ("(WMI-Autostart) ist Schadsoftware - Defender hat sie entfernt", "(WMI autostart) is malware - Defender removed it",
+     "(inicio automático WMI) es malware - Defender lo eliminó",
+     "(démarrage automatique WMI) est un logiciel malveillant - Defender l'a supprimé",
+     "(avvio automatico WMI) è malware - Defender lo ha rimosso", "(WMI-autostart) is malware - Defender heeft het verwijderd",
+     "(inicialização automática WMI) é malware - o Defender o removeu",
+     "(autostart WMI) to złośliwe oprogramowanie - Defender je usunął",
+     "(WMI otomatik başlatma) kötü amaçlı yazılım - Defender kaldırdı",
+     "(автозапуск WMI) - вредоносная программа, Defender её удалил"),
+    (") ist Schadsoftware - Defender hat sie entfernt", ") is malware - Defender removed it", ") es malware - Defender lo eliminó",
+     ") est un logiciel malveillant - Defender l'a supprimé", ") è malware - Defender lo ha rimosso",
+     ") is malware - Defender heeft het verwijderd", ") é malware - o Defender o removeu",
+     ") to złośliwe oprogramowanie - Defender je usunął", ") kötü amaçlı yazılım - Defender kaldırdı",
+     ") - вредоносная программа, Defender её удалил"),
+    ("(Autostart ", "(autostart ", "(inicio automático ", "(démarrage automatique ", "(avvio automatico ", "(autostart ",
+     "(inicialização automática ", "(autostart ", "(otomatik başlatma ", "(автозапуск "),
+    ("Autostart", "Autostart", "Inicio automático", "Démarrage automatique", "Avvio automatico", "Autostart",
+     "Inicialização automática", "Autostart", "Otomatik başlatma", "Автозапуск"),
+    ("Autostart-Ordner\\", "Startup folder\\", "Carpeta de inicio\\", "Dossier de démarrage\\",
+     "Cartella Esecuzione automatica\\", "Opstartmap\\", "Pasta de inicialização\\", "Folder autostartu\\",
+     "Başlangıç klasörü\\", "Папка автозагрузки\\"),
+    ("Aufgabe \\", "Task \\", "Tarea \\", "Tâche \\", "Attività \\", "Taak \\", "Tarefa \\", "Zadanie \\", "Görev \\",
+     "Задача \\"),
+    ("hosts-Datei: ", "hosts file: ", "archivo hosts: ", "fichier hosts : ", "file hosts: ", "hosts-bestand: ", "arquivo hosts: ",
+     "plik hosts: ", "hosts dosyası: ", "файл hosts: "),
+    ("Ereignis-Verbraucher ", "Event consumer ", "Consumidor de eventos ", "Consommateur d'événements ", "Consumer di eventi ",
+     "Gebeurtenisconsumer ", "Consumidor de eventos ", "Konsument zdarzeń ", "Olay tüketicisi ", "Потребитель событий "),
+    ("\n... und ", "\n... and ", "\n... y ", "\n... et ", "\n... e ", "\n... en ", "\n... e ", "\n... i ", "\n... ve ", "\n... и ещё "),
+    (" weitere (siehe Protokoll)", " more (see log)", " más (ver el registro)", " de plus (voir le journal)",
+     " altri (vedi il registro)", " meer (zie logboek)", " a mais (veja o log)", " więcej (zobacz dziennik)",
+     " tane daha (günlüğe bak)", " (см. журнал)"),
+    ("\nNicht verifiziert. Hast du gerade nichts installiert, ist das verdaechtig. Defender prueft die Dateien.",
+     "\nNot verified. If you didn't just install something, this is suspicious. Defender is checking the files.",
+     "\nNo verificado. Si no acabas de instalar nada, esto es sospechoso. Defender está revisando los archivos.",
+     "\nNon vérifié. Si vous n'avez rien installé à l'instant, c'est suspect. Defender vérifie les fichiers.",
+     "\nNon verificato. Se non hai appena installato nulla, è sospetto. Defender sta controllando i file.",
+     "\nNiet geverifieerd. Heb je net niets geïnstalleerd, dan is dit verdacht. Defender controleert de bestanden.",
+     "\nNão verificado. Se você não acabou de instalar nada, isto é suspeito. O Defender está verificando os arquivos.",
+     "\nNiezweryfikowane. Jeśli przed chwilą nic nie instalowałeś, to podejrzane. Defender sprawdza pliki.",
+     "\nDoğrulanmadı. Az önce bir şey yüklemediysen bu şüpheli. Defender dosyaları kontrol ediyor.",
+     "\nНе проверено. Если вы только что ничего не устанавливали, это подозрительно. Defender проверяет файлы."),
+    ("Neue Autostart-Eintraege: ", "New autostart entries: ", "Nuevas entradas de inicio automático: ",
+     "Nouvelles entrées de démarrage automatique : ", "Nuove voci di avvio automatico: ", "Nieuwe autostartvermeldingen: ",
+     "Novas entradas de inicialização automática: ", "Nowe wpisy autostartu: ", "Yeni otomatik başlatma girdileri: ",
+     "Новые записи автозапуска: "),
+    ("Autostart-Pruefung fehlgeschlagen: ", "Autostart check failed: ", "Error en la comprobación del inicio automático: ",
+     "Échec de la vérification du démarrage automatique : ", "Controllo dell'avvio automatico non riuscito: ",
+     "Autostartcontrole mislukt: ", "Falha na verificação da inicialização automática: ",
+     "Sprawdzanie autostartu nie powiodło się: ", "Otomatik başlatma denetimi başarısız: ", "Ошибка проверки автозапуска: "),
+    ("Autostart einrichten fehlgeschlagen: ", "Setting up autostart failed: ", "Error al configurar el inicio automático: ",
+     "Échec de la configuration du démarrage automatique : ", "Configurazione dell'avvio automatico non riuscita: ",
+     "Autostart instellen mislukt: ", "Falha ao configurar a inicialização automática: ",
+     "Nie udało się skonfigurować autostartu: ", "Otomatik başlatma kurulamadı: ", "Не удалось настроить автозапуск: "),
+    ("Autostart entfernen fehlgeschlagen: ", "Removing autostart failed: ", "Error al quitar el inicio automático: ",
+     "Échec de la suppression du démarrage automatique : ", "Rimozione dell'avvio automatico non riuscita: ",
+     "Autostart verwijderen mislukt: ", "Falha ao remover a inicialização automática: ", "Nie udało się usunąć autostartu: ",
+     "Otomatik başlatma kaldırılamadı: ", "Не удалось удалить автозапуск: "),
+    # ---- Defender
+    ("hat Schadsoftware gefunden und entfernt - Details in Windows-Sicherheit > Schutzverlauf",
+     "found and removed malware - details in Windows Security > Protection history",
+     "encontró y eliminó malware - detalles en Seguridad de Windows > Historial de protección",
+     "a trouvé et supprimé un logiciel malveillant - détails dans Sécurité Windows > Historique de protection",
+     "ha trovato e rimosso malware - dettagli in Sicurezza di Windows > Cronologia protezione",
+     "heeft malware gevonden en verwijderd - details in Windows-beveiliging > Beveiligingsgeschiedenis",
+     "encontrou e removeu malware - detalhes em Segurança do Windows > Histórico de proteção",
+     "znalazł i usunął złośliwe oprogramowanie - szczegóły w Zabezpieczenia Windows > Historia ochrony",
+     "kötü amaçlı yazılım buldu ve kaldırdı - ayrıntılar Windows Güvenliği > Koruma geçmişi bölümünde",
+     "нашёл и удалил вредоносную программу - подробности в «Безопасность Windows» > «Журнал защиты»"),
+    ("hat Schadsoftware gefunden: {0} in {1}", "found malware: {0} in {1}", "encontró malware: {0} en {1}",
+     "a trouvé un logiciel malveillant : {0} dans {1}", "ha trovato malware: {0} in {1}", "heeft malware gevonden: {0} in {1}",
+     "encontrou malware: {0} em {1}", "znalazł złośliwe oprogramowanie: {0} w {1}",
+     "kötü amaçlı yazılım buldu: {1} içinde {0}", "нашёл вредоносную программу: {0} в {1}"),
+    ("hat Schadsoftware entfernt/blockiert: {0} in {1}", "removed/blocked malware: {0} in {1}",
+     "eliminó/bloqueó malware: {0} en {1}", "a supprimé/bloqué un logiciel malveillant : {0} dans {1}",
+     "ha rimosso/bloccato malware: {0} in {1}", "heeft malware verwijderd/geblokkeerd: {0} in {1}",
+     "removeu/bloqueou malware: {0} em {1}", "usunął/zablokował złośliwe oprogramowanie: {0} w {1}",
+     "kötü amaçlı yazılımı kaldırdı/engelledi: {1} içinde {0}", "удалил/заблокировал вредоносную программу: {0} в {1}"),
+    ("konnte {0} in {1} NICHT entfernen - PC neu starten und Offline-Scan",
+     "{0} in {1} - could not remove it, restart the PC and run an offline scan",
+     "NO pudo eliminar {0} en {1} - reinicia el PC y haz un análisis sin conexión",
+     "n'a PAS pu supprimer {0} dans {1} - redémarrez le PC et lancez une analyse hors ligne",
+     "NON è riuscito a rimuovere {0} in {1} - riavvia il PC ed esegui una scansione offline",
+     "kon {0} in {1} NIET verwijderen - pc opnieuw starten en offline scan uitvoeren",
+     "NÃO conseguiu remover {0} em {1} - reinicie o PC e faça uma verificação offline",
+     "NIE mógł usunąć {0} w {1} - uruchom ponownie PC i wykonaj skanowanie offline",
+     "{1} içindeki {0} KALDIRILAMADI - bilgisayarı yeniden başlat ve çevrimdışı tarama yap",
+     "НЕ смог удалить {0} в {1} - перезагрузите ПК и запустите автономную проверку"),
+    ("hat verdaechtiges Verhalten erkannt: {0} in {1}", "detected suspicious behaviour: {0} in {1}",
+     "detectó un comportamiento sospechoso: {0} en {1}", "a détecté un comportement suspect : {0} dans {1}",
+     "ha rilevato un comportamento sospetto: {0} in {1}", "heeft verdacht gedrag gedetecteerd: {0} in {1}",
+     "detectou comportamento suspeito: {0} em {1}", "wykrył podejrzane zachowanie: {0} w {1}",
+     "şüpheli davranış algıladı: {1} içinde {0}", "обнаружил подозрительное поведение: {0} в {1}"),
+    ("hat eine verdaechtige Aktion blockiert (Angriffsflaechen-Regel): ",
+     "blocked a suspicious action (attack surface reduction rule): ",
+     "bloqueó una acción sospechosa (regla de reducción de la superficie de ataque): ",
+     "a bloqué une action suspecte (règle de réduction de la surface d'attaque) : ",
+     "ha bloccato un'azione sospetta (regola di riduzione della superficie di attacco): ",
+     "heeft een verdachte actie geblokkeerd (regel voor kwetsbaarheidsreductie): ",
+     "bloqueou uma ação suspeita (regra de redução da superfície de ataque): ",
+     "zablokował podejrzaną akcję (reguła zmniejszania obszaru podatnego na ataki): ",
+     "şüpheli bir eylemi engelledi (saldırı yüzeyini azaltma kuralı): ",
+     "заблокировал подозрительное действие (правило сокращения направлений атак): "),
+    ("Echtzeitschutz wurde AUSGESCHALTET (wenn du es nicht warst: Angriff!)",
+     "Real-time protection was TURNED OFF (if it wasn't you: attack!)",
+     "La protección en tiempo real se DESACTIVÓ (si no fuiste tú: ¡ataque!)",
+     "La protection en temps réel a été DÉSACTIVÉE (si ce n'était pas vous : attaque !)",
+     "La protezione in tempo reale è stata DISATTIVATA (se non sei stato tu: attacco!)",
+     "Realtimebeveiliging is UITGESCHAKELD (was jij het niet: aanval!)",
+     "A proteção em tempo real foi DESLIGADA (se não foi você: ataque!)",
+     "Ochronę w czasie rzeczywistym WYŁĄCZONO (jeśli to nie ty: atak!)",
+     "Gerçek zamanlı koruma KAPATILDI (sen değilsen: saldırı!)",
+     "Защита в реальном времени ВЫКЛЮЧЕНА (если это не вы: атака!)"),
+    ("Virensuche wurde ausgeschaltet", "Virus scanning was turned off", "El análisis de virus se desactivó",
+     "L'analyse antivirus a été désactivée", "La scansione antivirus è stata disattivata", "Virusscan is uitgeschakeld",
+     "A verificação de vírus foi desligada", "Skanowanie antywirusowe wyłączono", "Virüs taraması kapatıldı",
+     "Проверка на вирусы выключена"),
+    ("Manipulationsschutz hat einen Versuch blockiert, Defender abzuschalten",
+     "Tamper protection blocked an attempt to turn off Defender",
+     "La protección contra alteraciones bloqueó un intento de desactivar Defender",
+     "La protection contre les falsifications a bloqué une tentative de désactiver Defender",
+     "La protezione antimanomissione ha bloccato un tentativo di disattivare Defender",
+     "Manipulatiebeveiliging heeft een poging geblokkeerd om Defender uit te schakelen",
+     "A proteção contra adulteração bloqueou uma tentativa de desligar o Defender",
+     "Ochrona przed naruszeniem zablokowała próbę wyłączenia Defendera",
+     "Kurcalama koruması Defender'ı kapatma girişimini engelledi",
+     "Защита от подделки заблокировала попытку отключить Defender"),
+    ("neue Ausnahme - dort sucht Defender nicht mehr nach Viren: ", "new exclusion - Defender no longer scans there: ",
+     "nueva exclusión - Defender ya no busca virus allí: ", "nouvelle exclusion - Defender n'y recherche plus de virus : ",
+     "nuova esclusione - Defender non cerca più virus lì: ", "nieuwe uitzondering - Defender zoekt daar niet meer naar virussen: ",
+     "nova exclusão - o Defender não procura mais vírus ali: ", "nowe wykluczenie - Defender nie szuka tam już wirusów: ",
+     "yeni dışlama - Defender artık orada virüs aramıyor: ", "новое исключение - Defender там больше не ищет вирусы: "),
+    ("Schutzfunktion abgeschaltet: ", "Protection feature turned off: ", "Función de protección desactivada: ",
+     "Fonction de protection désactivée : ", "Funzione di protezione disattivata: ", "Beveiligingsfunctie uitgeschakeld: ",
+     "Função de proteção desligada: ", "Wyłączono funkcję ochrony: ", "Koruma özelliği kapatıldı: ", "Функция защиты отключена: "),
+    ("von Defender als Schadsoftware bestaetigt - beendet und in Quarantaene",
+     "confirmed as malware by Defender - killed and quarantined",
+     "Defender lo confirmó como malware - finalizado y en cuarentena",
+     "confirmé comme logiciel malveillant par Defender - arrêté et mis en quarantaine",
+     "confermato come malware da Defender - terminato e in quarantena",
+     "door Defender bevestigd als malware - beëindigd en in quarantaine",
+     "confirmado como malware pelo Defender - encerrado e em quarentena",
+     "Defender potwierdził złośliwe oprogramowanie - zakończono i przeniesiono do kwarantanny",
+     "Defender kötü amaçlı yazılım olduğunu doğruladı - sonlandırıldı ve karantinaya alındı",
+     "Defender подтвердил вредоносную программу - завершена и помещена в карантин"),
+    ("nicht moeglich (Defender fehlt oder ist aus)", "not possible (Defender missing or off)",
+     "no es posible (Defender falta o está desactivado)", "impossible (Defender absent ou désactivé)",
+     "non possibile (Defender mancante o disattivato)", "niet mogelijk (Defender ontbreekt of staat uit)",
+     "não é possível (Defender ausente ou desligado)", "niemożliwe (brak Defendera lub jest wyłączony)",
+     "mümkün değil (Defender yok veya kapalı)", "невозможно (Defender отсутствует или выключен)"),
+    ("Defender-Status nicht lesbar: ", "Defender status not readable: ", "No se puede leer el estado de Defender: ",
+     "État de Defender illisible : ", "Stato di Defender non leggibile: ", "Defender-status niet leesbaar: ",
+     "Não foi possível ler o status do Defender: ", "Nie można odczytać stanu Defendera: ", "Defender durumu okunamadı: ",
+     "Не удаётся прочитать состояние Defender: "),
+    ("Monatlicher Defender-Vollscan gestartet (PC ist unbenutzt)", "Monthly Defender full scan started (PC is idle)",
+     "Análisis completo mensual de Defender iniciado (el PC no está en uso)",
+     "Analyse complète mensuelle Defender lancée (PC inutilisé)",
+     "Scansione completa mensile di Defender avviata (PC inattivo)",
+     "Maandelijkse volledige Defender-scan gestart (pc wordt niet gebruikt)",
+     "Verificação completa mensal do Defender iniciada (PC ocioso)",
+     "Rozpoczęto comiesięczne pełne skanowanie Defender (PC nieużywany)",
+     "Aylık Defender tam taraması başladı (bilgisayar boşta)",
+     "Запущена ежемесячная полная проверка Defender (ПК не используется)"),
+    ("Defender-Vollscan abgebrochen - PC wird wieder benutzt, naechster Versuch im Leerlauf",
+     "Defender full scan cancelled - PC is in use again, next try when idle",
+     "Análisis completo de Defender cancelado - el PC vuelve a usarse, próximo intento en reposo",
+     "Analyse complète Defender annulée - le PC est de nouveau utilisé, prochain essai au repos",
+     "Scansione completa Defender annullata - il PC è di nuovo in uso, prossimo tentativo quando inattivo",
+     "Volledige Defender-scan afgebroken - pc wordt weer gebruikt, volgende poging bij inactiviteit",
+     "Verificação completa do Defender cancelada - o PC voltou a ser usado, próxima tentativa quando ocioso",
+     "Przerwano pełne skanowanie Defender - PC znów jest używany, następna próba w bezczynności",
+     "Defender tam taraması iptal edildi - bilgisayar yeniden kullanılıyor, sonraki deneme boştayken",
+     "Полная проверка Defender прервана - ПК снова используется, следующая попытка в простое"),
+    ("Defender-Vollscan beendet (Code ", "Defender full scan finished (code ", "Análisis completo de Defender terminado (código ",
+     "Analyse complète Defender terminée (code ", "Scansione completa Defender terminata (codice ",
+     "Volledige Defender-scan voltooid (code ", "Verificação completa do Defender concluída (código ",
+     "Pełne skanowanie Defender zakończone (kod ", "Defender tam taraması bitti (kod ", "Полная проверка Defender завершена (код "),
+    # ---- quarantine
+    ("Quarantaene abgelehnt: {0} liegt in Wirklichkeit unter {1} (Junction?)",
+     "Quarantine refused: {0} actually lies under {1} (junction?)",
+     "Cuarentena rechazada: {0} está en realidad en {1} (¿junction?)",
+     "Quarantaine refusée : {0} se trouve en réalité sous {1} (junction ?)",
+     "Quarantena rifiutata: {0} si trova in realtà in {1} (junction?)",
+     "Quarantaine geweigerd: {0} staat in werkelijkheid onder {1} (junction?)",
+     "Quarentena recusada: {0} na verdade está em {1} (junction?)",
+     "Odmowa kwarantanny: {0} w rzeczywistości leży w {1} (junction?)",
+     "Karantina reddedildi: {0} aslında {1} altında (junction?)",
+     "Карантин отклонён: {0} на самом деле находится в {1} (junction?)"),
+    ("In Quarantaene: ", "Quarantined: ", "En cuarentena: ", "En quarantaine : ", "In quarantena: ", "In quarantaine: ",
+     "Em quarentena: ", "W kwarantannie: ", "Karantinada: ", "В карантине: "),
+    ("Aus Quarantaene wiederhergestellt: ", "Restored from quarantine: ", "Restaurado de la cuarentena: ",
+     "Restauré depuis la quarantaine : ", "Ripristinato dalla quarantena: ", "Hersteld uit quarantaine: ",
+     "Restaurado da quarentena: ", "Przywrócono z kwarantanny: ", "Karantinadan geri yüklendi: ", "Восстановлено из карантина: "),
+    ("Aus Quarantaene geloescht: ", "Deleted from quarantine: ", "Eliminado de la cuarentena: ", "Supprimé de la quarantaine : ",
+     "Eliminato dalla quarantena: ", "Verwijderd uit quarantaine: ", "Excluído da quarentena: ", "Usunięto z kwarantanny: ",
+     "Karantinadan silindi: ", "Удалено из карантина: "),
+    ("Quarantaene fehlgeschlagen: ", "Quarantine failed: ", "Error de cuarentena: ", "Échec de la quarantaine : ",
+     "Quarantena non riuscita: ", "Quarantaine mislukt: ", "Falha na quarentena: ", "Kwarantanna nie powiodła się: ",
+     "Karantina başarısız: ", "Ошибка карантина: "),
+    ("Zielordner ist eine Verknuepfung - nicht wiederhergestellt", "target folder is a link - not restored",
+     "la carpeta de destino es un enlace - no se restauró", "le dossier cible est un lien - non restauré",
+     "la cartella di destinazione è un collegamento - non ripristinato", "doelmap is een koppeling - niet hersteld",
+     "a pasta de destino é um link - não restaurado", "folder docelowy jest łączem - nie przywrócono",
+     "hedef klasör bir bağlantı - geri yüklenmedi", "целевая папка - ссылка, не восстановлено"),
+    ("Am Originalort liegt schon eine Datei", "a file already exists at the original location",
+     "ya hay un archivo en la ubicación original", "un fichier existe déjà à l'emplacement d'origine",
+     "esiste già un file nella posizione originale", "op de oorspronkelijke locatie staat al een bestand",
+     "já existe um arquivo no local original", "w pierwotnym miejscu jest już plik", "orijinal konumda zaten bir dosya var",
+     "в исходном месте уже есть файл"),
+    ("nicht gefunden", "not found", "no encontrado", "introuvable", "non trovato", "niet gevonden", "não encontrado",
+     "nie znaleziono", "bulunamadı", "не найдено"),
+    ("Konnte {0} nicht entfernen: ", "Could not remove {0}: ", "No se pudo eliminar {0}: ", "Impossible de supprimer {0} : ",
+     "Impossibile rimuovere {0}: ", "Kon {0} niet verwijderen: ", "Não foi possível remover {0}: ", "Nie można usunąć {0}: ",
+     "{0} kaldırılamadı: ", "Не удалось удалить {0}: "),
+    # ---- internet block, user actions, settings
+    ("Internet-Sperre fuer {0} fehlgeschlagen", "Internet block for {0} failed", "Error al bloquear Internet para {0}",
+     "Échec du blocage Internet pour {0}", "Blocco Internet per {0} non riuscito", "Internetblokkering voor {0} mislukt",
+     "Falha ao bloquear a Internet para {0}", "Nie udało się zablokować internetu dla {0}", "{0} için internet engellenemedi",
+     "Не удалось заблокировать интернет для {0}"),
+    ("Explorer-Neustart fehlgeschlagen: ", "Explorer restart failed: ", "Error al reiniciar Explorer: ",
+     "Échec du redémarrage d'Explorer : ", "Riavvio di Explorer non riuscito: ", "Verkenner opnieuw starten mislukt: ",
+     "Falha ao reiniciar o Explorer: ", "Nie udało się ponownie uruchomić Eksploratora: ", "Explorer yeniden başlatılamadı: ",
+     "Не удалось перезапустить Проводник: "),
+    (" vom Benutzer fortgesetzt, Internet-Sperre aufgehoben", " resumed by the user, internet block lifted",
+     " reanudado por el usuario, bloqueo de Internet levantado", " repris par l'utilisateur, blocage Internet levé",
+     " ripreso dall'utente, blocco Internet rimosso", " door de gebruiker hervat, internetblokkering opgeheven",
+     " retomado pelo usuário, bloqueio da Internet removido", " wznowiony przez użytkownika, blokadę internetu zdjęto",
+     " kullanıcı tarafından sürdürüldü, internet engeli kaldırıldı", " возобновлён пользователем, блокировка интернета снята"),
+    (" vom Benutzer beendet", " killed by the user", " finalizado por el usuario", " arrêté par l'utilisateur",
+     " terminato dall'utente", " door de gebruiker beëindigd", " encerrado pelo usuário", " zakończony przez użytkownika",
+     " kullanıcı tarafından sonlandırıldı", " завершён пользователем"),
+    ("Alle Internet-Sperren aufgehoben", "All internet blocks lifted", "Todos los bloqueos de Internet levantados",
+     "Tous les blocages Internet levés", "Tutti i blocchi Internet rimossi", "Internetblokkeringen allemaal opgeheven",
+     "Todos os bloqueios da Internet removidos", "Zdjęto wszystkie blokady internetu", "Tüm internet engelleri kaldırıldı",
+     "Все блокировки интернета сняты"),
+    ("Immer erlaubt (selbst hinzugefuegt): ", "Always allowed (added yourself): ", "Siempre permitido (añadido por ti): ",
+     "Toujours autorisé (ajouté par vous) : ", "Sempre consentito (aggiunto da te): ", "Altijd toegestaan (zelf toegevoegd): ",
+     "Sempre permitido (adicionado por você): ", "Zawsze dozwolone (dodane samodzielnie): ", "Her zaman izinli (kendin ekledin): ",
+     "Всегда разрешено (добавлено вручную): "),
+    ("Immer erlaubt: ", "Always allowed: ", "Siempre permitido: ", "Toujours autorisé : ", "Sempre consentito: ",
+     "Altijd toegestaan: ", "Sempre permitido: ", "Zawsze dozwolone: ", "Her zaman izinli: ", "Всегда разрешено: "),
+    ("Erlaubnis entfernt: ", "Permission removed: ", "Permiso eliminado: ", "Autorisation retirée : ", "Permesso rimosso: ",
+     "Toestemming verwijderd: ", "Permissão removida: ", "Usunięto zezwolenie: ", "İzin kaldırıldı: ", "Разрешение удалено: "),
+    ("Einstellungen gespeichert", "Settings saved", "Ajustes guardados", "Réglages enregistrés", "Impostazioni salvate",
+     "Instellingen opgeslagen", "Configurações salvas", "Zapisano ustawienia", "Ayarlar kaydedildi", "Настройки сохранены"),
+    ("Einstellungen nicht gespeichert: ", "Settings not saved: ", "Ajustes no guardados: ", "Réglages non enregistrés : ",
+     "Impostazioni non salvate: ", "Instellingen niet opgeslagen: ", "Configurações não salvas: ", "Nie zapisano ustawień: ",
+     "Ayarlar kaydedilmedi: ", "Настройки не сохранены: "),
+    (" (abweichend: ", " (changed: ", " (modificados: ", " (modifiés : ", " (modificate: ", " (gewijzigd: ", " (alterados: ",
+     " (zmienione: ", " (değiştirilenler: ", " (изменены: "),
+    (" (Standard)", " (default)", " (predeterminado)", " (par défaut)", " (predefinite)", " (standaard)", " (padrão)",
+     " (domyślne)", " (varsayılan)", " (по умолчанию)"),
+    ("Sprache nicht gespeichert: ", "Language not saved: ", "Idioma no guardado: ", "Langue non enregistrée : ",
+     "Lingua non salvata: ", "Taal niet opgeslagen: ", "Idioma não salvo: ", "Nie zapisano języka: ", "Dil kaydedilmedi: ",
+     "Язык не сохранён: "),
+    ("Sprache: ", "Language: ", "Idioma: ", "Langue : ", "Lingua: ", "Taal: ", "Idioma: ", "Język: ", "Dil: ", "Язык: "),
+    ("Wochenbericht fehlgeschlagen: ", "Weekly summary failed: ", "Error en el resumen semanal: ",
+     "Échec du résumé hebdomadaire : ", "Riepilogo settimanale non riuscito: ", "Weekoverzicht mislukt: ",
+     "Falha no resumo semanal: ", "Raport tygodniowy nie powiódł się: ", "Haftalık özet başarısız: ",
+     "Ошибка недельного отчёта: "),
+    ("Benachrichtigung fehlgeschlagen: ", "Notification failed: ", "Error en la notificación: ", "Échec de la notification : ",
+     "Notifica non riuscita: ", "Melding mislukt: ", "Falha na notificação: ", "Powiadomienie nie powiodło się: ",
+     "Bildirim başarısız: ", "Ошибка уведомления: "),
+    # ---- windows
+    ("Taskleisten-Knopf nicht umgeschaltet: ", "Taskbar button not switched: ", "Botón de la barra de tareas no cambiado: ",
+     "Bouton de la barre des tâches non basculé : ", "Pulsante della barra delle applicazioni non cambiato: ",
+     "Taakbalkknop niet omgeschakeld: ", "Botão da barra de tarefas não alternado: ", "Nie przełączono przycisku paska zadań: ",
+     "Görev çubuğu düğmesi değiştirilemedi: ", "Кнопка панели задач не переключена: "),
+    ("Fenster nicht getarnt: ", "Window not cloaked: ", "Ventana no ocultada: ", "Fenêtre non masquée : ",
+     "Finestra non nascosta: ", "Venster niet verborgen: ", "Janela não ocultada: ", "Nie ukryto okna: ",
+     "Pencere gizlenemedi: ", "Окно не скрыто: "),
+    ("Fenster nicht gezeigt: ", "Window not shown: ", "Ventana no mostrada: ", "Fenêtre non affichée : ",
+     "Finestra non mostrata: ", "Venster niet getoond: ", "Janela não exibida: ", "Nie pokazano okna: ",
+     "Pencere gösterilemedi: ", "Окно не показано: "),
+    ("Fenster nicht enttarnt: ", "Window not uncloaked: ", "Ventana no desocultada: ", "Fenêtre non démasquée : ",
+     "Finestra non resa visibile: ", "Venster niet zichtbaar gemaakt: ", "Janela não reexibida: ", "Nie odkryto okna: ",
+     "Pencere görünür yapılamadı: ", "Окно не раскрыто: "),
+    ("Fensterrahmen nicht angepasst: ", "Window frame not adjusted: ", "Marco de la ventana no ajustado: ",
+     "Cadre de la fenêtre non ajusté : ", "Cornice della finestra non adattata: ", "Vensterrand niet aangepast: ",
+     "Moldura da janela não ajustada: ", "Nie dopasowano ramki okna: ", "Pencere çerçevesi ayarlanamadı: ",
+     "Рамка окна не настроена: "),
+    ("WebView-Sichtbarkeit setzen fehlgeschlagen: ", "Setting WebView visibility failed: ",
+     "Error al cambiar la visibilidad de WebView: ", "Échec du réglage de la visibilité WebView : ",
+     "Impostazione della visibilità di WebView non riuscita: ", "WebView-zichtbaarheid instellen mislukt: ",
+     "Falha ao definir a visibilidade do WebView: ", "Nie udało się ustawić widoczności WebView: ",
+     "WebView görünürlüğü ayarlanamadı: ", "Не удалось задать видимость WebView: "),
+    ("Aufwaermen des Fensters fehlgeschlagen: ", "Window warm-up failed: ", "Error al preparar la ventana: ",
+     "Échec de la préparation de la fenêtre : ", "Preparazione della finestra non riuscita: ", "Venster voorbereiden mislukt: ",
+     "Falha ao preparar a janela: ", "Przygotowanie okna nie powiodło się: ", "Pencere hazırlanamadı: ",
+     "Не удалось подготовить окно: "),
+    # ---- update
+    ("Update-Datei nicht gefunden:", "Update file not found:", "Archivo de actualización no encontrado:",
+     "Fichier de mise à jour introuvable :", "File di aggiornamento non trovato:", "Updatebestand niet gevonden:",
+     "Arquivo de atualização não encontrado:", "Nie znaleziono pliku aktualizacji:", "Güncelleme dosyası bulunamadı:",
+     "Файл обновления не найден:"),
+    ("Checksum mismatch - update cancelled", "checksum mismatch - update cancelled",
+     "la suma de comprobación no coincide - actualización cancelada", "somme de contrôle incorrecte - mise à jour annulée",
+     "checksum non corrispondente - aggiornamento annullato", "controlesom komt niet overeen - update geannuleerd",
+     "soma de verificação não confere - atualização cancelada", "niezgodna suma kontrolna - aktualizację przerwano",
+     "sağlama toplamı uyuşmuyor - güncelleme iptal edildi", "контрольная сумма не совпадает - обновление отменено"),
+    ("unsicherer Pfad im ZIP: ", "unsafe path in ZIP: ", "ruta insegura en el ZIP: ", "chemin non sûr dans le ZIP : ",
+     "percorso non sicuro nello ZIP: ", "onveilig pad in ZIP: ", "caminho inseguro no ZIP: ", "niebezpieczna ścieżka w ZIP: ",
+     "ZIP içinde güvensiz yol: ", "небезопасный путь в ZIP: "),
+    ("BaitGuard.exe missing in the update", "BaitGuard.exe missing in update", "falta BaitGuard.exe en la actualización",
+     "BaitGuard.exe absent de la mise à jour", "BaitGuard.exe mancante nell'aggiornamento", "BaitGuard.exe ontbreekt in de update",
+     "BaitGuard.exe ausente na atualização", "brak BaitGuard.exe w aktualizacji", "güncellemede BaitGuard.exe eksik",
+     "в обновлении нет BaitGuard.exe"),
+    ("Update fehlgeschlagen - Details im Protokoll", "Update failed - details in the log",
+     "Error en la actualización - detalles en el registro", "Échec de la mise à jour - détails dans le journal",
+     "Aggiornamento non riuscito - dettagli nel registro", "Bijwerken mislukt - details in het logboek",
+     "Falha na atualização - detalhes no log", "Aktualizacja nie powiodła się - szczegóły w dzienniku",
+     "Güncelleme başarısız - ayrıntılar günlükte", "Не удалось обновить - подробности в журнале"),
+    ("Update fehlgeschlagen: ", "Update failed: ", "Error en la actualización: ", "Échec de la mise à jour : ",
+     "Aggiornamento non riuscito: ", "Bijwerken mislukt: ", "Falha na atualização: ", "Aktualizacja nie powiodła się: ",
+     "Güncelleme başarısız: ", "Не удалось обновить: "),
+    ("Update-Pruefung fehlgeschlagen: ", "Update check failed: ", "Error al buscar actualizaciones: ",
+     "Échec de la recherche de mises à jour : ", "Controllo aggiornamenti non riuscito: ", "Controle op updates mislukt: ",
+     "Falha ao procurar atualizações: ", "Sprawdzanie aktualizacji nie powiodło się: ", "Güncelleme denetimi başarısız: ",
+     "Ошибка проверки обновлений: "),
+    ("Update-Fenster laedt nicht - Update laeuft trotzdem weiter", "Update window does not load - update continues anyway",
+     "La ventana de actualización no carga - la actualización continúa igualmente",
+     "La fenêtre de mise à jour ne se charge pas - la mise à jour continue quand même",
+     "La finestra di aggiornamento non si carica - l'aggiornamento continua comunque",
+     "Updatevenster laadt niet - update gaat toch door",
+     "A janela de atualização não carrega - a atualização continua mesmo assim",
+     "Okno aktualizacji się nie ładuje - aktualizacja trwa mimo to",
+     "Güncelleme penceresi yüklenmiyor - güncelleme yine de sürüyor",
+     "Окно обновления не загружается - обновление всё равно продолжается"),
+    ("Update-Fenster nicht nach vorn: ", "Update window not brought to front: ",
+     "Ventana de actualización no traída al frente: ", "Fenêtre de mise à jour non mise au premier plan : ",
+     "Finestra di aggiornamento non portata in primo piano: ", "Updatevenster niet naar voren gehaald: ",
+     "Janela de atualização não trazida para a frente: ", "Nie przeniesiono okna aktualizacji na wierzch: ",
+     "Güncelleme penceresi öne getirilemedi: ", "Окно обновления не выведено на передний план: "),
+    ("Update-Fenster: ", "Update window: ", "Ventana de actualización: ", "Fenêtre de mise à jour : ",
+     "Finestra di aggiornamento: ", "Updatevenster: ", "Janela de atualização: ", "Okno aktualizacji: ",
+     "Güncelleme penceresi: ", "Окно обновления: "),
+    ("Update gestartet (public) aus {0}", "Update started (download) from {0}", "Actualización iniciada (descarga) desde {0}",
+     "Mise à jour lancée (téléchargement) depuis {0}", "Aggiornamento avviato (download) da {0}",
+     "Update gestart (download) vanuit {0}", "Atualização iniciada (download) a partir de {0}",
+     "Rozpoczęto aktualizację (pobrana) z {0}", "Güncelleme başlatıldı (indirilen), kaynak: {0}",
+     "Обновление запущено (загруженное) из {0}"),
+    ("Update gestartet (local) aus {0}", "Update started (local build) from {0}",
+     "Actualización iniciada (compilación local) desde {0}", "Mise à jour lancée (version locale) depuis {0}",
+     "Aggiornamento avviato (build locale) da {0}", "Update gestart (lokale build) vanuit {0}",
+     "Atualização iniciada (build local) a partir de {0}", "Rozpoczęto aktualizację (lokalna kompilacja) z {0}",
+     "Güncelleme başlatıldı (yerel derleme), kaynak: {0}", "Обновление запущено (локальная сборка) из {0}"),
+    ("Update gestartet (lokales Skript, Windows fragt nach Admin-Rechten)",
+     "Update started (local script, Windows asks for admin rights)",
+     "Actualización iniciada (script local, Windows pide derechos de administrador)",
+     "Mise à jour lancée (script local, Windows demande les droits administrateur)",
+     "Aggiornamento avviato (script locale, Windows chiede i diritti di amministratore)",
+     "Update gestart (lokaal script, Windows vraagt om beheerdersrechten)",
+     "Atualização iniciada (script local, o Windows pede direitos de administrador)",
+     "Rozpoczęto aktualizację (lokalny skrypt, Windows prosi o uprawnienia administratora)",
+     "Güncelleme başlatıldı (yerel betik, Windows yönetici hakları istiyor)",
+     "Обновление запущено (локальный сценарий, Windows запрашивает права администратора)"),
+    ("Update auf {0} gestartet", "Update to {0} started", "Actualización a {0} iniciada", "Mise à jour vers {0} lancée",
+     "Aggiornamento a {0} avviato", "Update naar {0} gestart", "Atualização para {0} iniciada",
+     "Rozpoczęto aktualizację do {0}", "{0} sürümüne güncelleme başlatıldı", "Запущено обновление до {0}"),
+    ("Update vom Nutzer gestoppt - alte Version wird wieder gestartet",
+     "Update stopped by the user - old version is started again",
+     "Actualización detenida por el usuario - se vuelve a iniciar la versión anterior",
+     "Mise à jour arrêtée par l'utilisateur - l'ancienne version redémarre",
+     "Aggiornamento interrotto dall'utente - viene riavviata la versione precedente",
+     "Update door de gebruiker gestopt - oude versie wordt weer gestart",
+     "Atualização interrompida pelo usuário - a versão antiga é iniciada novamente",
+     "Aktualizacja zatrzymana przez użytkownika - stara wersja jest uruchamiana ponownie",
+     "Güncelleme kullanıcı tarafından durduruldu - eski sürüm yeniden başlatılıyor",
+     "Обновление остановлено пользователем - снова запускается старая версия"),
+    ("Update abgebrochen: Windows-Abfrage abgelehnt oder Updater nicht gestartet",
+     "Update cancelled: Windows prompt declined or updater not started",
+     "Actualización cancelada: se rechazó el aviso de Windows o el actualizador no se inició",
+     "Mise à jour annulée : invite Windows refusée ou programme de mise à jour non lancé",
+     "Aggiornamento annullato: richiesta di Windows rifiutata o programma di aggiornamento non avviato",
+     "Update geannuleerd: Windows-vraag geweigerd of updateprogramma niet gestart",
+     "Atualização cancelada: aviso do Windows recusado ou atualizador não iniciado",
+     "Aktualizacja przerwana: odrzucono monit Windows lub nie uruchomiono aktualizatora",
+     "Güncelleme iptal edildi: Windows istemi reddedildi veya güncelleyici başlatılmadı",
+     "Обновление отменено: запрос Windows отклонён или программа обновления не запущена"),
+    ("Update: ", "Update: ", "Actualización: ", "Mise à jour : ", "Aggiornamento: ", "Update: ", "Atualização: ",
+     "Aktualizacja: ", "Güncelleme: ", "Обновление: "),
+    # last resort for "<function> fehlgeschlagen: <error>" lines (function names are technical identifiers)
+    (" fehlgeschlagen: ", " failed: ", " falló: ", " a échoué : ", " non riuscito: ", " mislukt: ", " falhou: ",
+     " nie powiodło się: ", " başarısız: ", " - ошибка: "),
+]
+EN += [(r[0], r[1]) for r in MORE_TEXT]
+MORE_I18N = {lang: {r[0]: r[i + 1] for r in MORE_TEXT} for i, lang in enumerate(MORE_LANGS)}
+
+
+_TR_TABLES = {}
+
+
+def _tr_table(lang):
+    """One regex over all German texts (longest first): a single pass, so a translation is never translated again.
+    {0}, {1} in a text match variable parts. A word-like text matches only as a whole word and never as a path
+    segment (C:\\...\\Autostart\\x.lnk stays). Grouped by first character: the regex engine then skips all other
+    positions quickly (events.log can have many thousand lines)."""
+    if lang not in _TR_TABLES:
+        own = {**dict(EN), **EVENT_TEXT.get(lang, {}), **ACCESS_I18N.get(lang, {}), **MORE_I18N.get(lang, {})}
+        keys = sorted(own, key=lambda k: -len(re.sub(r"\{\d\}", "", k)))
+        groups = {}
+        for i, k in enumerate(keys):
+            parts = re.split(r"\{(\d)\}", k[1:])
+            rx = "".join(re.escape(p) if j % 2 == 0 else
+                         (f"(?P<k{i}_{p}>[^\\n]*)" if j == len(parts) - 2 and not parts[-1] else f"(?P<k{i}_{p}>[^\\n]*?)")
+                         for j, p in enumerate(parts))
+            first = re.escape(k[0])
+            if k[0].isalpha():
+                rx = f"(?<!(?:[^\\W\\d_]|\\\\){first})" + rx
+            if k[-1].isalpha():
+                rx += r"(?![^\W\d_]|\\)"
+            groups.setdefault(first, []).append(f"(?P<k{i}>{rx})")
+        _TR_TABLES[lang] = (re.compile("|".join(f"{c}(?:{'|'.join(a)})" for c, a in groups.items())), keys, own)
+    return _TR_TABLES[lang]
+
+
 def translate(text, lang):
-    """Output a German event text in lang; whatever is missing in that language comes in English."""
-    if lang == "de":
+    """Output a German event text in lang. Variable parts ({0}) are translated too (they may hold more event text)."""
+    if lang == "de" or not text:
         return text
-    own = {**EVENT_TEXT.get(lang, {}), **ACCESS_I18N.get(lang, {})}
-    for de, en in EN:  # order of EN stays: long sentences before their fragments
-        text = text.replace(de, own.get(de, en))
-    return text
+    rx, keys, own = _tr_table(lang)
+
+    def sub(m):
+        i = int(m.lastgroup[1:])
+        return re.sub(r"\{(\d)\}", lambda p: translate(m.group(f"k{i}_{p.group(1)}"), lang), own[keys[i]])
+    return rx.sub(sub, text)
 
 
 def to_en(text):
@@ -1992,7 +2690,7 @@ class Watcher:
             return
         if decision == "signed" and is_allowed(ev["process"]):  # only verified apps, never freezable ones
             if self._once(("allowed", ev["process"].lower(), what), ttl=3600):
-                log(f"Info: {ev['process']} hat {ev['object']} {what} (immer erlaubt)")
+                log(f"Info: {ev['process']} (PID {ev['pid']}) hat {ev['object']} {what} (immer erlaubt)")
             return
         ev["allowable"] = decision == "signed" and live
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -3388,7 +4086,8 @@ def run_updater():
         except Exception as e:
             note(f"Update fehlgeschlagen: {e!r}")
             ui(f"step({cur[0]},'fail')")
-            ui("fin(false,%s)" % json.dumps(f"{T[6]}: {str(e)[:60]}"))
+            # only BaitGuard's own step name (robocopy): other error texts come in English, details are in the log
+            ui("fin(false,%s)" % json.dumps(f"{T[6]}: {e}" if isinstance(e, RuntimeError) and str(e) == "robocopy" else T[6]))
 
     webview.start(work, private_mode=True)
 
@@ -3489,8 +4188,12 @@ def run_gui():
         """Rows stay German internally, translation only on output: a language switch affects everything at once."""
         if cur_lang() == "de":
             return r
+        named = not r["pid"] or r["object"] in ("Zwischenablage", "PowerShell-Skript")  # not a path or command line
         return dict(r, what=tr(r["what"]), action=tr(r["action"]),
-                    object=r["object"] if r["pid"] else tr(r["object"]), obj=r["obj"] if r["pid"] else tr(r["obj"]))
+                    object=tr(r["object"]) if named else r["object"], obj=tr(r["obj"]) if named else r["obj"])
+    def ps_error(e):
+        """psutil errors are English: show our own text instead."""
+        return tr("Programm war schon beendet" if isinstance(e, psutil.NoSuchProcess) else "Zugriff verweigert")
     page = open(UI_FILE, encoding="utf-8").read()
     sysmon_on, defender_on = bool(watcher.sysmon_sub), bool(watcher.defender_sub)
     rows, alerts, alert_wins = [], {}, {}  # rows for the list; open message windows
@@ -3641,7 +4344,8 @@ def run_gui():
                 install_update(upd["zip"], upd["sha"])
             except Exception as e:
                 log(f"Update fehlgeschlagen: {e!r}")
-                return str(e)
+                # own checks (checksum, ZIP) have a translated text; network errors come from Windows/Python in English
+                return str(e) if isinstance(e, ValueError) else "Update fehlgeschlagen - Details im Protokoll"
             return ""
         repo = os.path.join(os.environ.get("USERPROFILE", ""), "BaitGuard")
         # A local build lives in the user folder: every program of the user could replace the .exe there.
@@ -3752,7 +4456,7 @@ def run_gui():
                 resume_tree(pid)
                 log(f"PID {pid} vom Benutzer fortgesetzt, Internet-Sperre aufgehoben")
             except psutil.Error as e:
-                return str(e)
+                return ps_error(e)
             return ""
 
         def kill(self, pid):
@@ -3766,7 +4470,7 @@ def run_gui():
                 kill_tree(pid)
                 log(f"PID {pid} vom Benutzer beendet")
             except psutil.Error as e:
-                return str(e)
+                return ps_error(e)
             if exe:
                 threading.Thread(target=after_kill, args=(watcher, exe), daemon=True).start()
             return ""
@@ -4117,8 +4821,102 @@ def make_tray(on_open, on_reset, on_quit):
 
 # ---------------------------------------------------------------- self-test
 
+I18N_SKIP = {  # definitions whose German texts are never shown as BaitGuard text
+    "FAKE_PASSWORDS", "BAIT_KINDS", "bait_specs",  # bait contents/names: decoys stay as they are
+    "EN", "EVENT_KEYS", "EVENT_TEXT", "MORE_TEXT", "MSG_TEXT", "TRAY_TEXT", "UPDATER_TEXT", "UPDATER_BTN", "UPDATER_HTML",
+    "WEEKLY_HITS", "TOAST_ACTIONS",  # matched against the German log, never shown
+    "FW_PREFIX",  # firewall rule name: renaming would orphan existing rules
+    "I18N_SKIP", "GERMAN_WORDS", "I18N_SHARED", "FALSE_FRIENDS", "ENGLISH_WORDS", "i18n_selftest", "selftest"}
+GERMAN_WORDS = {"und", "nicht", "wurde", "ist", "hat", "fuer", "ueber", "beim", "vom", "aus", "mit", "kein", "keine",
+                "Köder", "Koeder", "eingefroren", "beendet", "gestartet", "abgebrochen", "entfernt", "gespeichert",
+                "fehlgeschlagen", "Fehler", "Sprache", "Fenster", "Datei", "Ordner", "Programm"}
+I18N_SHARED = {"Windows", "Defender", "BaitGuard", "PowerShell", "Explorer", "Sysmon", "Internet", "Info", "INFO", "Update",
+               "Updater", "Autostart", "Junction", "Code", "Test", "Ransomware", "Cookies", "ClickFix", "Offline", "Scan",
+               "Admin", "auditpol", "Handler", "Dashboard", "Status", "Details", "Manipulation", "blind", "WebView", "Bitcoin",
+               "Version", "Start", "Instanz", "public"}
+FALSE_FRIENDS = {"nl": {"rechten", "starten", "scannen", "echte", "alles", "regel", "minuten"},  # same word, own language
+                 "fr": {"liste", "adresse", "manipulation"}}
+ENGLISH_WORDS = {"the", "and", "with", "from", "failed", "could", "been", "removed", "started", "found", "only", "frozen",
+                 "killed", "blocked", "quarantined", "not", "yourself", "again", "already", "allowed", "missing", "window"}
+
+
+def i18n_selftest():
+    """Every text BaitGuard can show or log, in every language: complete tables, no German left, no English fallback.
+    The texts come from the source itself (every string/f-string that looks German), so a new log line without
+    translation fails here."""
+    import ast
+    langs = [l for l in LANGS if l not in ("auto", "de")]
+    for lang in langs:
+        own = dict(EN) if lang == "en" else {**EVENT_TEXT[lang], **ACCESS_I18N[lang], **MORE_I18N[lang]}
+        missing = [k for k, _ in EN if k not in own]
+        assert not missing, (lang, missing[:5])
+        for k, v in own.items():  # a translation keeps every variable part
+            assert sorted(re.findall(r"\{\d\}", k)) == sorted(re.findall(r"\{\d\}", v)), (lang, k, v)
+    words = lambda t: {w.lower() for w in re.findall(r"[^\W\d_]+", t)}
+    # German vocabulary = words of the German texts that are not also English (a few keys are English already)
+    vocab = {w for k, _ in EN for w in words(re.sub(r"\{\d\}", "", k)) if len(w) >= 4}
+    vocab -= {w for _, v in EN for w in words(v)} | {w.lower() for w in I18N_SHARED}
+    vocab |= {w.lower() for w in GERMAN_WORDS}
+
+    def german_left(t, lang):
+        return sorted(words(t) & vocab - FALSE_FRIENDS.get(lang, set())) or (lang != "tr" and re.findall(r"[äöüßÄÖÜ]", t))
+
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baitguard.py")
+    if not os.path.isfile(src):  # built .exe: no source to scan
+        return
+    tree = ast.parse(open(src, encoding="utf-8").read())
+    skip = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in I18N_SKIP or (
+                isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in I18N_SKIP for t in node.targets)) or (
+                isinstance(node, ast.For) and node in tree.body):  # the ACCESS_I18N table loop
+            skip |= {id(n) for n in ast.walk(node)}
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body and isinstance(node.body[0], ast.Expr) \
+                and isinstance(node.body[0].value, ast.Constant):
+            skip.add(id(node.body[0].value))  # docstring
+        if isinstance(node, ast.JoinedStr):
+            skip |= {id(v) for v in node.values}  # parts of an f-string: checked as a whole
+            skip |= {id(n) for v in node.values if isinstance(v, ast.FormattedValue) and v.format_spec
+                     for n in ast.walk(v.format_spec)}
+
+    def render(n):  # variable parts get neutral sample values
+        if isinstance(n, ast.Constant):
+            return n.value
+        return "".join(v.value if isinstance(v, ast.Constant) else
+                       samples.get(ast.unparse(v.value), "X7") for v in n.values)
+    samples = {"mode": "public", "path[len(TASKS_DIR):]": "\Microsoft\X7"}
+    # every text that is written to the log or shown as an event, whatever its words ...
+    def text_parts(n):  # the strings an argument is made of (not dict keys, indexes or arguments of inner calls)
+        if isinstance(n, (ast.Constant, ast.JoinedStr)):
+            yield n
+        elif isinstance(n, (ast.BinOp, ast.IfExp, ast.BoolOp)):
+            for c in ast.iter_child_nodes(n):
+                yield from text_parts(c)
+    shown = {id(p) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", ""))
+             in ("log", "note", "report", "_act", "msgbox") for a in n.args for p in text_parts(a)}
+    texts = {render(n) for n in ast.walk(tree) if id(n) not in skip and (
+        isinstance(n, ast.JoinedStr) or isinstance(n, ast.Constant) and isinstance(n.value, str))
+        and (id(n) in shown or words(render(n)) & vocab or re.search(r"[äöüß]", render(n)))}  # ... and any German text
+    texts = sorted(t for t in texts if not re.fullmatch(r"[a-z]+_[a-z_]+", t))  # say() keys are identifiers
+    assert len(texts) > 150, len(texts)  # sanity: the scan really found the log/event templates
+    keep = {w.lower() for w in I18N_SHARED} | {"x7", "microsoft", "baitguard", "pid", "exe", "original", "dialog", "hosts"}
+    bad = []
+    for t in texts:
+        for lang in langs:
+            out = translate(t, lang)
+            # no word of the German text may survive (a German word that is new to the tables is caught here too)
+            left = {w for w in words(t) & words(out) if len(w) >= 4 and w not in keep}
+            left -= FALSE_FRIENDS.get(lang, set())
+            if german_left(out, lang) or left:
+                bad.append((lang, t, out, german_left(out, lang) or sorted(left)))
+            elif lang != "en" and words(out) & ENGLISH_WORDS - ({"not"} if lang == "nl" else set()):
+                bad.append((lang, t, out, sorted(words(out) & ENGLISH_WORDS)))
+    assert not bad, "untranslated:\n" + "\n".join(map(repr, bad[:15])) + f"\n... {len(bad)} in total"
+
+
 def selftest():
-    globals()["LOG"] = os.path.join(os.environ.get("TEMP", "."), "baitguard_selftest.log")  # test entries never into the real log
+    i18n_selftest()
+    globals()["LOG"] =os.path.join(os.environ.get("TEMP", "."), "baitguard_selftest.log")  # test entries never into the real log
     load_settings({"reaction": "boom", "full_scan_days": 99, "block_internet": "ja", "guard_dns": False, "x": 1})
     assert SETTINGS["reaction"] == "freeze" and SETTINGS["full_scan_days"] == 30  # broken values -> default
     assert SETTINGS["block_internet"] is True and SETTINGS["guard_dns"] is False and "x" not in SETTINGS
@@ -4146,7 +4944,12 @@ def selftest():
         for _de, _txt in _tab.items():  # every text comes out exactly like this (no overlap with other entries)
             assert translate(_de, _lang) == _txt, (_lang, _de, translate(_de, _lang))
     assert translate("EINGEFROREN + Internet gesperrt", "es") == "CONGELADO + Internet bloqueado"
-    assert translate("Virensuche wurde ausgeschaltet", "pl") == "Virus scanning was turned off"  # missing -> English
+    assert translate("Virensuche wurde ausgeschaltet", "pl") == "Skanowanie antywirusowe wyłączono"
+    for _lang, _tab in MORE_I18N.items():
+        for _de, _txt in _tab.items():  # templates too: {0} stays {0}
+            assert translate(_de, _lang) == _txt, (_lang, _de, translate(_de, _lang))
+    assert translate(r"C:\Users\x\Autostart\Info\a.lnk", "ru") == r"C:\Users\x\Autostart\Info\a.lnk"  # paths stay
+    assert translate("Info: Zwischenablage-Pruefung fehlgeschlagen: OSError()", "ru") == "Инфо: Ошибка проверки буфера обмена: OSError()"
     load_settings({})
     # custom baits
     import tempfile

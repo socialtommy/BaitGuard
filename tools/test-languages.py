@@ -40,6 +40,11 @@ def same_word(a):
 for l in LANGS:
     if l != "de" and l != "en" and set(bg.EVENT_TEXT.get(l, {})) != set(bg.EVENT_KEYS):
         bad(f"{l}: EVENT_TEXT unvollstaendig")
+    if l != "de":  # every event/log text has its own translation (no English fallback)
+        own = dict(bg.EN) if l == "en" else {**bg.EVENT_TEXT[l], **bg.ACCESS_I18N[l], **bg.MORE_I18N[l]}
+        missing = [k for k, _ in bg.EN if k not in own]
+        if missing:
+            bad(f"{l}: {len(missing)} event/log texts without translation, e.g. {missing[:3]}")
     for name, tab, n in (("TRAY_TEXT", bg.TRAY_TEXT, 8), ("UPDATER_TEXT", bg.UPDATER_TEXT, 8), ("UPDATER_BTN", bg.UPDATER_BTN, 5)):
         if l not in tab:
             bad(f"{l}: {name} missing")
@@ -75,11 +80,32 @@ DE_ROWS = [
      "what": "gelesen", "action": "EINGEFROREN + Internet gesperrt", "reaction": 0.84, "frozen": True, "alarm": True},
     {"id": 3, "time": "14:24:10", "prog": "game.exe", "process": "C:\\x\\game.exe", "pid": 9044, "obj": "Desktop", "object": "Desktop",
      "what": "verschoben/umbenannt/geloescht", "action": "nur gewarnt (verifizierte App)", "reaction": 0.62, "frozen": False, "alarm": True, "allowable": True},
+    # reports without a process: object and text are BaitGuard texts (translated), like tr_row() does it
+    {"id": 4, "time": "14:30:00", "prog": "-", "process": "", "pid": 0, "obj": "Windows-Dateiueberwachung", "object": "Windows-Dateiueberwachung",
+     "what": "wurde geaendert (evtl. abgeschaltet)", "action": "Manipulation", "reaction": None, "frozen": False, "alarm": True},
+    {"id": 5, "time": "14:31:00", "prog": "-", "process": "", "pid": 0, "obj": "Windows Defender", "object": "Windows Defender",
+     "what": "konnte Trojan:Win32/Agent in C:\\x\\evil.exe NICHT entfernen - PC neu starten und Offline-Scan", "action": "Manipulation",
+     "reaction": None, "frozen": False, "alarm": True},
+    {"id": 6, "time": "14:32:00", "prog": "-", "process": "", "pid": 0, "obj": "Wochenbericht", "object": "Wochenbericht",
+     "what": "120 harmlose Zugriffe geprueft, 0 Treffer in 7 Tagen - alles ruhig", "action": "Info", "reaction": None, "frozen": False, "alarm": False},
+    {"id": 7, "time": "14:33:00", "prog": "evil.exe", "process": "C:\\x\\evil.exe", "pid": 4242, "obj": "Zwischenablage", "object": "Zwischenablage",
+     "what": "hat deine kopierte Bitcoin-Adresse gegen eine fremde ausgetauscht (Krypto-Dieb). Zwischenablage geleert - kopiere die Adresse neu und pruefe sie",
+     "action": "BEENDET + Starter beendet: loader.exe", "reaction": 0.4, "frozen": False, "alarm": True},
+    {"id": 8, "time": "14:34:00", "prog": "-", "process": "", "pid": 0, "obj": "Autostart", "object": "Autostart",
+     "what": "neu eingetragen (startet bei jedem PC-Start):\nAutostart-Ordner\\x.lnk = C:\\x\\x.exe\nNicht verifiziert. Hast du gerade nichts installiert, ist das verdaechtig. Defender prueft die Dateien.",
+     "action": "Manipulation", "reaction": None, "frozen": False, "alarm": True},
+    {"id": 9, "time": "14:35:00", "prog": "-", "process": "", "pid": 0, "obj": "BaitGuard", "object": "BaitGuard",
+     "what": "wurde um ca. 14:02 Uhr unerwartet beendet (abgemeldet? sonst hat es jemand abgeschossen)", "action": "Manipulation",
+     "reaction": None, "frozen": False, "alarm": True},
 ]
+NAMED = ("Zwischenablage", "PowerShell-Skript")  # objects of process rows that are BaitGuard words, not paths
 
 
 def mock(lang):
-    rows = [dict(r, what=bg.translate(r["what"], lang), action=bg.translate(r["action"], lang)) for r in DE_ROWS]
+    tr = lambda t, named: bg.translate(t, lang) if named else t
+    rows = [dict(r, what=bg.translate(r["what"], lang), action=bg.translate(r["action"], lang),
+                 object=tr(r["object"], not r["pid"] or r["object"] in NAMED), obj=tr(r["obj"], not r["pid"] or r["obj"] in NAMED))
+            for r in DE_ROWS]
     return """
 window.CALLS = [];
 const settings = {reaction:"freeze",block_internet:true,guard_stores:true,guard_clipboard:true,guard_autostart:true,guard_dns:true,guard_powershell:true,full_scan:true,full_scan_days:30,log_info:true,weekly_report:false,quarantine:true,guard_ransom:true,language:"auto"};
@@ -111,7 +137,8 @@ def cut_off(pg):
 
 
 BND = chr(92) + "b"  # word boundary
-DE_WORDS = re.compile(BND + "(ist|und|nicht|wenn|oder|keine?|eine?|wird|werden|aber|auch|dein|deine|dem|vom)" + BND, re.I)
+DE_WORDS = re.compile(BND + "(ist|und|nicht|wenn|oder|keine?|eine?|wird|werden|aber|auch|dein|deine|dem|vom|wurde|hat|Koeder|Köder|"
+                      "eingefroren|beendet|fehlgeschlagen|gelesen|Zwischenablage|Wochenbericht|Treffer|geprueft|Uhr)" + BND, re.I)
 EN_WORDS = re.compile(BND + "(the|and|your|you|with|from|this|that|when|will)" + BND, re.I)
 
 
