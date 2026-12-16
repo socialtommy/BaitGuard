@@ -25,5 +25,9 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Micr
     exit 2
 }
 $have = [bool](Get-Service Sysmon64, Sysmon -ErrorAction SilentlyContinue)
-if ($have) { & $exe -c $cfg } else { & $exe -accepteula -i $cfg }
-exit $LASTEXITCODE
+if ($have) { & $exe -c $cfg; exit $LASTEXITCODE }
+& $exe -accepteula -i $cfg
+$rc = $LASTEXITCODE
+# marker: uninstalling BaitGuard removes only a Sysmon it installed itself
+if ($rc -eq 0) { Set-Content (Join-Path $Dir 'installed-by-baitguard') '' }
+exit $rc

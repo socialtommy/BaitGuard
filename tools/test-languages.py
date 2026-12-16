@@ -91,12 +91,12 @@ DE_ROWS = [
     {"id": 7, "time": "14:33:00", "prog": "evil.exe", "process": "C:\\x\\evil.exe", "pid": 4242, "obj": "Zwischenablage", "object": "Zwischenablage",
      "what": "hat deine kopierte Bitcoin-Adresse gegen eine fremde ausgetauscht (Krypto-Dieb). Zwischenablage geleert - kopiere die Adresse neu und pruefe sie",
      "action": "BEENDET + Starter beendet: loader.exe", "reaction": 0.4, "frozen": False, "alarm": True},
-    {"id": 8, "time": "14:34:00", "prog": "-", "process": "", "pid": 0, "obj": "Autostart", "object": "Autostart",
-     "what": "neu eingetragen (startet bei jedem PC-Start):\nAutostart-Ordner\\x.lnk = C:\\x\\x.exe\nNicht verifiziert. Hast du gerade nichts installiert, ist das verdaechtig. Defender prueft die Dateien.",
+    {"id": 8, "time": "14:34:00", "prog": "x.exe", "process": "C:\\x\\x.exe", "pid": 0, "obj": "Riot Client", "object": "Riot Client",
+     "what": "hat sich in den Autostart eingetragen. Warst du das nicht, ist es verdaechtig.",
      "action": "Manipulation", "reaction": None, "frozen": False, "alarm": True},
     {"id": 9, "time": "14:35:00", "prog": "-", "process": "", "pid": 0, "obj": "BaitGuard", "object": "BaitGuard",
      "what": "wurde um ca. 14:02 Uhr unerwartet beendet (abgemeldet? sonst hat es jemand abgeschossen)", "action": "Manipulation",
-     "reaction": None, "frozen": False, "alarm": True},
+     "reaction": None, "frozen": False, "alarm": True, "kind": "scan"},
 ]
 NAMED = ("Zwischenablage", "PowerShell-Skript")  # objects of process rows that are BaitGuard words, not paths
 
@@ -108,7 +108,7 @@ def mock(lang):
             for r in DE_ROWS]
     return """
 window.CALLS = [];
-const settings = {seen_version:"1.0.0",reaction:"freeze",block_internet:true,guard_stores:true,guard_clipboard:true,guard_autostart:true,guard_dns:true,guard_powershell:true,full_scan:true,full_scan_days:30,log_info:true,weekly_report:false,quarantine:true,guard_ransom:true,language:"auto"};
+const settings = {seen_version:"1.0.0",reaction:"freeze",block_internet:true,guard_stores:true,guard_clipboard:true,guard_autostart:true,guard_dns:true,guard_powershell:true,full_scan:true,full_scan_days:30,log_info:true,weekly_report:false,quarantine:true,guard_ransom:true,alerts_on_top:true,language:"auto"};
 const rows = %ROWS%;
 const ok = v => async () => v;
 window.DEMO_API = {

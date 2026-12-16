@@ -29,6 +29,51 @@
         </Rule>
       </ProcessCreate>
     </RuleGroup>
+    <!-- 1: fast copy tools (copy a password store in 0.2 s): BaitGuard stops them at start if the command
+         line names a store, and needs their parent to stop the real thief -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <Image condition="end with">\esentutl.exe</Image>
+        <Image condition="end with">\robocopy.exe</Image>
+        <Image condition="end with">\certutil.exe</Image>
+        <Image condition="end with">\xcopy.exe</Image>
+        <Image condition="end with">\findstr.exe</Image>
+        <Image condition="end with">\expand.exe</Image>
+        <Image condition="end with">\forfiles.exe</Image>
+        <!-- script hosts: a short-lived reader ("type Login Data | find" runs in a child cmd) has often
+             ended before its read event arrives - only this start event names the starter to stop -->
+        <Image condition="end with">\cmd.exe</Image>
+        <Image condition="end with">\powershell.exe</Image>
+        <Image condition="end with">\pwsh.exe</Image>
+        <Image condition="end with">\python.exe</Image>
+        <Image condition="end with">\pythonw.exe</Image>
+        <Image condition="end with">\node.exe</Image>
+        <Image condition="end with">\wscript.exe</Image>
+        <Image condition="end with">\cscript.exe</Image>
+        <!-- other interpreters and Git's unsigned tools (cat, cp, perl): may read stores from Program Files,
+             so BaitGuard needs their starter even after they ended -->
+        <Image condition="contains">\Git\usr\bin\</Image>
+        <Image condition="end with">\bash.exe</Image>
+        <Image condition="end with">\sh.exe</Image>
+        <Image condition="end with">\perl.exe</Image>
+        <Image condition="end with">\ruby.exe</Image>
+        <Image condition="end with">\php.exe</Image>
+        <Image condition="end with">\deno.exe</Image>
+        <Image condition="end with">\bun.exe</Image>
+        <!-- Unix copy/dump tools outside Git (G54-1): stopped at start if the command line names a store -->
+        <Image condition="end with">\cp.exe</Image>
+        <Image condition="end with">\cat.exe</Image>
+        <Image condition="end with">\dd.exe</Image>
+        <Image condition="end with">\tar.exe</Image>
+        <Image condition="end with">\7z.exe</Image>
+        <Image condition="end with">\7za.exe</Image>
+        <Image condition="end with">\zip.exe</Image>
+        <Image condition="end with">\rsync.exe</Image>
+        <Image condition="end with">\scp.exe</Image>
+        <!-- renamed copies keep their internal name -->
+        <OriginalFileName condition="is any">esentutl.exe;robocopy.exe;certutil.exe;xcopy.exe;findstr.exe;expand.exe;forfiles.exe</OriginalFileName>
+      </ProcessCreate>
+    </RuleGroup>
     <!-- 9: every raw disk access (\\.\C:, \\.\PhysicalDrive0) bypasses file locks -->
     <RuleGroup name="" groupRelation="or">
       <RawAccessRead onmatch="exclude"/>
@@ -37,6 +82,11 @@
     <RuleGroup name="" groupRelation="or">
       <ProcessAccess onmatch="include">
         <TargetImage condition="end with">\BaitGuard.exe</TargetImage>
+      </ProcessAccess>
+      <!-- read-only opens (query info, read memory, wait) never terminate, suspend, write or inject: about 6 per second
+           from Discord, game services, Defender, anti-cheat - filtered here instead of in Python (idle CPU) -->
+      <ProcessAccess onmatch="exclude">
+        <GrantedAccess condition="is any">0x10;0x400;0x410;0x1000;0x1010;0x1400;0x1410;0x100000;0x101000;0x101010;0x101400;0x101410</GrantedAccess>
       </ProcessAccess>
     </RuleGroup>
     <!-- 19-21: WMI subscriptions are a classic hidden autostart, rare in everyday use -->

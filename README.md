@@ -16,7 +16,7 @@
 ## Why BaitGuard
 
 - **Quiet.** Harmless warnings (verified apps, system processes) arrive as a small Windows notification, never as a pop-up in your game.
-- **Fast.** The suspect program is frozen within about a second, before it can upload anything. Optionally its internet access is cut too.
+- **Fast.** The suspect program is usually frozen within a few hundredths of a second, in most cases before it can upload anything. Optionally its internet access is cut too.
 - **Simple.** Install, done. Baits, monitoring and autostart set themselves up. Every technical word has a small **i** that explains it.
 - **Your choice.** Freeze, kill or just warn. "Always allow" works per file (SHA-256), never for unsigned programs.
 - **10 languages**, following your Windows language: English, Deutsch, Español, Français, Italiano, Nederlands, Português, Polski, Türkçe, Русский.
@@ -102,9 +102,12 @@ Then run `Start BaitGuard.bat`. BaitGuard copies itself to `C:\Program Files\Bai
 ## Limits
 
 - An attacker with administrator rights can kill BaitGuard or read the disk raw.
-- Windows delivers events with roughly one second of delay.
+- Windows reports a file access only after it happened. BaitGuard usually reacts within 0.05 s; a program that reads and sends faster than that can still get data out.
 - Ransomware may encrypt a few files before it reaches a bait. Backups stay important.
 - Ransomware that only renames files (instead of recreating them) is caught by the baits only.
+- Ransomware that overwrites files under the same name and keeps a valid file header counts as a harmless replacement; it is frozen only after about 150 files (baits still catch it).
+- A copy of a password database is quarantined only if it is byte-identical; a compressed or converted copy is not. A program that reads it only into memory is frozen while reading, nothing else.
+- The setup is not code-signed (see above), so SmartScreen warns on first start.
 - BaitGuard complements Microsoft Defender; it does not replace it.
 
 See [SECURITY.md](SECURITY.md) for details and how to report vulnerabilities.

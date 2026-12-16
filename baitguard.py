@@ -15,7 +15,7 @@ Covered attack paths:
     remove bait auditing                      repairs and reports
   - Access while BaitGuard was not running -> reported at startup from the Windows log
 Limits: An attacker with admin rights can kill BaitGuard or read the disk raw.
-Windows delivers the events with about 1 s delay.
+Windows collects events for up to 1 s before delivering them; flush_events() shortens that to a few hundredths.
 
 Start:       python baitguard.py            (asks for admin rights)
 Remove:      button "Remove baits" or       python baitguard.py --uninstall
@@ -30,6 +30,7 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -76,6 +77,14 @@ def _harden_environment():
     first = [s32, win, os.path.join(s32, "Wbem"), os.path.join(s32, "WindowsPowerShell", "v1.0")]
     rest = [p for p in os.environ.get("PATH", "").split(";") if p and os.path.normcase(p) not in map(os.path.normcase, first)]
     os.environ["PATH"] = ";".join(first + rest)
+    # user variables that make this admin process (or its children) load foreign code or trust a foreign server:
+    # .NET profilers/startup hooks (pythonnet, PowerShell), Python paths, proxies and CA files (update download),
+    # WebView2 browser folder/arguments (e.g. a remote debugging port)
+    bad = ("COR_", "CORECLR_", "COMPLUS_", "DOTNET_", "PYTHON", "SSL_CERT", "REQUESTS_CA", "CURL_CA", "WEBVIEW2_",
+           "PSEXECUTIONPOLICY")
+    for k in list(os.environ):
+        if k.upper().startswith(bad) or k.upper().endswith("_PROXY"):
+            del os.environ[k]
     # User folder from the logon token (HKLM ProfileList), not from %USERPROFILE%
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     tok, size, pb = ctypes.c_void_p(), ctypes.c_ulong(1024), ctypes.create_unicode_buffer(1024)
@@ -141,14 +150,77 @@ def install_dir(value=None):
 
 PROGRAM_DIR = install_dir()
 APP_DIR = os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "BaitGuard")
-WEBVIEW_DIR = os.path.join(APP_DIR, "webview")  # WebView2 profile of the admin window, not in the user-writable %TEMP%
+# WebView2 profile of the windows. In the user profile on purpose: WebView2 runs its processes as the plain user
+# (measured: every profile file is owned by the user). In the admin-only data folder they could not write and the
+# window never loaded (dashboard ready only after ~52 s, since 1.0.7). A user-writable profile gives malware nothing
+# new; the only admin access is pywebview's rmtree on close, which does not follow junctions (Python >= 3.8).
+WEBVIEW_DIR = os.path.join(os.environ.get("LOCALAPPDATA", "."), "BaitGuardUI", "webview")
 OLD_APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA", "."), "BaitGuard")
+# Any user process can set these in HKCU\Environment: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS opens a DevTools port into
+# the admin window's API (proven), WEBVIEW2_BROWSER_EXECUTABLE_FOLDER loads a foreign runtime DLL into this admin process.
+for _k in [k for k in os.environ if k.upper().startswith("WEBVIEW2_")]:
+    del os.environ[_k]
 STATE = os.path.join(APP_DIR, "baits.json")
 LAST_SEEN = os.path.join(APP_DIR, "last_seen.txt")
+AUDIT_BEFORE = os.path.join(APP_DIR, "audit_before.json")  # audit policy before BaitGuard (restored on uninstall)
 LOG = os.path.join(APP_DIR, "events.log")
 CLEAN_EXIT = os.path.join(APP_DIR, "clean_exit")
+CLEAN_REASONS = ("quit", "shutdown", "update", "setup", "uninstall")
+
+
+def mark_clean_exit(reason):
+    with open(CLEAN_EXIT, "w") as f:
+        f.write(reason)
+
+
+_SETUP_SEEN = None  # time.monotonic() when the self-check first saw the current setup marker
+
+
+def setup_announced():
+    """Setup/update/uninstall announced itself (clean_exit) and stops the watch service on purpose: the self-check
+    neither repairs nor alarms for 30 s (setup ends BaitGuard within ~15 s; still running later = setup was aborted). An older marker - or one dated in the future - was forged by an admin. The
+    30 s count from when the marker was first seen, so re-touching it does not extend the pause; only a marker that
+    was gone in between starts a new one."""
+    global _SETUP_SEEN
+    try:
+        valid = clean_exit_marked() and 0 <= time.time() - os.path.getmtime(CLEAN_EXIT) < 30
+    except OSError:
+        valid = False
+    if not valid:
+        _SETUP_SEEN = None
+        return False
+    if _SETUP_SEEN is None:
+        _SETUP_SEEN = time.monotonic()  # not the wall clock: setting the clock back must not stretch the pause
+    return time.monotonic() - _SETUP_SEEN < 30
+
+
+def clean_exit_marked():
+    """A real exit/setup writes its reason. An empty or unknown marker was forged (e.g. an admin wrote it and then killed
+    BaitGuard together with the watch service, whose restarted copy no longer knows the exit code)."""
+    try:
+        with open(CLEAN_EXIT) as f:
+            return f.read().strip() in CLEAN_REASONS
+    except OSError:
+        return False
+
+
+def setup_died():
+    """Setup/update announced itself but never finished: the marker is from before the last boot (power cut) or older
+    than 10 min. The next BaitGuard start removes the marker, so it only survives if that start never came."""
+    import psutil
+    try:
+        with open(CLEAN_EXIT) as f:
+            if f.read().strip() not in ("setup", "update"):
+                return False
+        made = os.path.getmtime(CLEAN_EXIT)
+    except OSError:
+        return False
+    return made < psutil.boot_time() or time.time() - made > 600
+
+
 UPDATER_MARK = os.path.join(APP_DIR, "updater_pid")
 HEARTBEAT = os.path.join(APP_DIR, "heartbeat")  # running instance ticks here; the per-minute task replaces a suspended one
+LAST_BEAT_BEFORE_START = None  # last tick of the previous instance (time of an unexpected end)
 HEARTBEAT_STALE = 90  # seconds without tick -> instance counts as hung/suspended
 
 
@@ -234,7 +306,7 @@ ADMIN_PREFIXES = ("c:\\program files\\", "c:\\program files (x86)\\", "c:\\windo
 WIN_PREFIX = "c:\\windows\\"  # only TrustedInstaller writes to SystemApps: the location is enough there
 # Signed programs that read their own password/cookie store; any other signed one = warning
 STORE_OWNERS = {"Chrome": {"chrome.exe"}, "Edge": {"msedge.exe"}, "Brave": {"brave.exe"},
-                "Discord": {"discord.exe"}, "Telegram": {"telegram.exe"}, "Steam": {"steam.exe"},
+                "Discord": {"discord.exe"}, "Telegram": {"telegram.exe"}, "Steam": {"steam.exe"}, "Firefox": {"firefox.exe"},
                 "Roblox": {"robloxplayerbeta.exe", "robloxstudiobeta.exe", "robloxplayerlauncher.exe",
                            "robloxcrashhandler.exe"},
                 "Minecraft": {"minecraft.exe", "minecraftlauncher.exe"}}
@@ -249,25 +321,42 @@ SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "powershell_ise.exe", "cmd.exe", "
                 "regsvcs.exe", "wmic.exe", "certutil.exe", "bitsadmin.exe", "curl.exe", "conhost.exe",
                 "python.exe", "pythonw.exe", "py.exe", "pyw.exe", "node.exe", "java.exe", "javaw.exe",
                 "autohotkey.exe", "autohotkey64.exe", "autoit3.exe", "autoit3_x64.exe", "msiexec.exe",
+                # other interpreters (Git ships perl/bash in Program Files, unsigned): run any script (G49-1)
+                "perl.exe", "wperl.exe", "ruby.exe", "rubyw.exe", "php.exe", "php-cgi.exe", "php-win.exe",
+                "lua.exe", "luajit.exe", "tclsh.exe", "tclsh86.exe", "wish.exe", "wish86.exe", "deno.exe",
+                "bun.exe", "bash.exe", "sh.exe", "dash.exe", "zsh.exe", "busybox.exe", "rscript.exe", "julia.exe",
                 # signed Windows tools abused by attackers (LOLBAS): pack, inject, execute
                 "tar.exe", "mavinject.exe", "ttdinject.exe", "tttracer.exe", "scriptrunner.exe",
-                "syncappvpublishingserver.exe", "sudo.exe", "wuauclt.exe", "sdbinst.exe", "edit.exe"}
+                "syncappvpublishingserver.exe", "sudo.exe", "wuauclt.exe", "sdbinst.exe", "edit.exe",
+                # copy locked browser databases or print files: typical stealer helpers
+                "esentutl.exe", "findstr.exe", "xcopy.exe", "forfiles.exe", "expand.exe", "robocopy.exe"}
 PS_CHANNEL = "Microsoft-Windows-PowerShell/Operational"
 PROGRAM_DIRS = [os.environ.get("ProgramFiles", "C:\\Program Files"),
                 os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")]
 STORES = os.path.join(APP_DIR, "stores.json")  # real password stores on which BaitGuard has set a SACL
 STORE_ERRORS = set()
+USER_AUDIT = os.path.join(APP_DIR, "user-dirs.json")  # user folders on which BaitGuard audits rename/delete
 FULL_SCAN = {"checked": 0.0, "last": None, "running": False}
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")  # lives in the locked data folder: only admins change it
 DEFAULT_SETTINGS = {"reaction": "freeze", "block_internet": True, "guard_stores": True, "guard_clipboard": True,
                     "guard_autostart": True, "guard_dns": True, "guard_powershell": True, "full_scan": True,
                     "full_scan_days": 30, "log_info": True, "weekly_report": False, "quarantine": True,
-                    "guard_ransom": True, "language": "auto", "seen_version": ""}
+                    "guard_ransom": True, "alerts_on_top": True, "language": "auto", "seen_version": ""}
 REACTIONS = ("freeze", "kill", "warn")
+COMFORT_SETTINGS = ("alerts_on_top", "log_info", "weekly_report")  # switching these off weakens nothing
+
+
+def weakens(old, new):
+    """True if new switches a protection off or only warns instead of acting."""
+    return (any(isinstance(v, bool) and k not in COMFORT_SETTINGS and old.get(k) and not new.get(k)
+                for k, v in DEFAULT_SETTINGS.items())
+            or (new.get("reaction") == "warn" and old.get("reaction") != "warn")
+            or new.get("full_scan_days", 0) > old.get("full_scan_days", 0))  # rarer full scans
 LANGS = ("auto", "de", "en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")  # auto = Windows language
 SCAN_DAYS = (7, 14, 30)
 SETTINGS = dict(DEFAULT_SETTINGS)
-VERSION = "1.0.7"  # must match the git tag (v1.0.0)
+VERSION = "1.1.0"  # must match the git tag (v1.0.0)
+BETA = False  # test kits only: alarm windows open behind other apps. Set False before a public release!
 GITHUB_REPO = "socialtommy/BaitGuard"  # "owner/BaitGuard" - fill in after upload, otherwise update via the local script
 QUARANTINE_DIR = os.path.join(APP_DIR, "quarantine")  # locked data folder: admins only
 QUARANTINE = os.path.join(APP_DIR, "quarantine.json")
@@ -427,17 +516,73 @@ def move_bait(path, folder):
     return err or delete_bait(path) or add_custom_bait(folder, name, kind)
 
 
+LOG_LOCK = threading.Lock()  # own lock, not GUARD_LOCK: log() is called while GUARD_LOCK is held
+
+
+@contextlib.contextmanager
+def log_mutex():
+    """Named mutex Global\\BaitGuardLog: the watch service and the main process both append to events.log, a
+    thread lock does not reach across processes (B53-1). Recursive per thread, so log_summary -> log() is fine.
+    Not openable (other rights) = run without it, the thread lock still holds."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.ReleaseMutex.argtypes = k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    mtx = k32.CreateMutexW(None, False, "Global\\BaitGuardLog")
+    owned = bool(mtx) and k32.WaitForSingleObject(mtx, 2000) in (0, 0x80)  # signaled or abandoned
+    try:
+        yield
+    finally:
+        if owned:
+            k32.ReleaseMutex(mtx)
+        if mtx:
+            k32.CloseHandle(mtx)
+
+
 def log(line):
     if not SETTINGS["log_info"] and line.startswith(("Info:", "INFO:")):
         return
     os.makedirs(APP_DIR, exist_ok=True)
-    try:
-        if os.path.getsize(LOG) > 5_000_000:
-            os.replace(LOG, LOG + ".1")  # a flood of events must not fill the disk; one older file is kept
-    except OSError:
-        pass
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {line}\n")
+    # threads of _act (net block, scan, after kill) write at the same time: unlocked appends lose lines (B53-1)
+    with log_mutex(), LOG_LOCK:  # mutex first, like log_summary (holds it, then calls log()): no AB-BA (A54-1)
+        try:
+            if os.path.getsize(LOG) > 5_000_000:
+                os.replace(LOG, LOG + ".1")  # a flood of events must not fill the disk; one older file is kept
+        except OSError:
+            pass
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {line}\n")
+
+
+def log_summary(key, line):
+    """A periodic summary (the 10-min stats), written once even if two writers fire together: skip it if a
+    summary with this key (the line start - counts may differ by a few) was written in the last 15 s. Normal
+    spacing is 600 s. The time of the last one per key sits in a small stamp file next to the log, so the
+    check does not depend on how much else was logged; check and write run under a named mutex, so two
+    processes cannot both pass the check."""
+    stamp = os.path.join(os.path.dirname(LOG), "summary-stamp.json")
+    with log_mutex():
+        try:
+            with open(stamp, encoding="utf-8") as f:
+                last = json.load(f)
+            if not isinstance(last, dict):
+                last = {}
+        except (OSError, ValueError):
+            last = {}
+        now = time.time()
+        try:
+            prev = float(last.get(key) or 0)
+        except (TypeError, ValueError):
+            prev = 0
+        if 0 <= now - prev <= 15:
+            return  # written a moment ago
+        log(line)
+        last[key] = now
+        try:
+            with open(stamp, "w", encoding="utf-8") as f:
+                json.dump(last, f)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- pure logic (testable)
@@ -541,6 +686,185 @@ def is_signed(path):
     return _SIGNED[key]
 
 
+_ORIG = {}
+
+
+def original_name(path):
+    """OriginalFilename from the version info, lowercase ('' if none): a renamed python.exe stays python."""
+    try:
+        key = (path.lower(), os.path.getmtime(path))
+    except (OSError, AttributeError):
+        return ""
+    if key not in _ORIG:
+        name = ""
+        try:
+            import win32api
+            lang, cp = win32api.GetFileVersionInfo(path, "\\VarFileInfo\\Translation")[0]
+            name = win32api.GetFileVersionInfo(path, f"\\StringFileInfo\\{lang:04x}{cp:04x}\\OriginalFilename") or ""
+        except Exception:
+            pass
+        if len(_ORIG) > 500:
+            _ORIG.clear()
+        _ORIG[key] = name.strip().lower()
+    return _ORIG[key]
+
+
+def script_host(path):
+    return os.path.basename((path or "").lower()) in SCRIPT_HOSTS or original_name(path) in SCRIPT_HOSTS
+
+
+WINDOWSAPPS = "c:\\program files\\windowsapps\\"
+
+
+def package_dir(path):
+    """Folder of a Store/MSIX app (C:\\Program Files\\WindowsApps\\<package>), '' otherwise.
+    Only Windows writes there, and only files of a signed package."""
+    p = (path or "").lower()
+    return WINDOWSAPPS + p[len(WINDOWSAPPS):].split("\\", 1)[0] if p.startswith(WINDOWSAPPS) and "\\" in p[len(WINDOWSAPPS):] else ""
+
+
+def app_name(path, with_file=True):
+    """Name a person knows ('OpenAI Codex', 'Riot Client') instead of a file name.
+    Store apps: from the protected package folder. Others: from the version info - the file writes that itself,
+    so the file name stays in brackets."""
+    pkg = package_dir(path)
+    if pkg:
+        parts = os.path.basename(path[:len(pkg)]).split("_")[0].split(".")
+        if len(parts) > 1 and re.fullmatch(r"[0-9A-Fa-f]{8}", parts[0]):  # publisher id (B9ECED6F.ArmouryCrate)
+            parts = parts[1:]
+        return " ".join(parts)
+    exe = os.path.basename(path or "")
+    try:
+        import win32api
+        lang, cp = win32api.GetFileVersionInfo(path, "\\VarFileInfo\\Translation")[0]
+        for key in ("FileDescription", "ProductName"):  # ProductName of Windows files: "Microsoft Windows Operating System"
+            v = (win32api.GetFileVersionInfo(path, f"\\StringFileInfo\\{lang:04x}{cp:04x}\\{key}") or "").strip()
+            if v:
+                return v if not with_file or v.lower() in (exe.lower(), os.path.splitext(exe)[0].lower()) else f"{v[:60]} ({exe})"
+    except Exception:
+        pass
+    return exe if with_file else os.path.splitext(exe)[0]
+
+
+def process_origin(pid):
+    """Command line, the programs above it (parent first, at most 4) and the working folder."""
+    import psutil
+    try:
+        proc = psutil.Process(pid)
+        cmd, chain = proc.cmdline(), []
+        try:  # NODE_OPTIONS can preload code without showing it in the command line: check it like arguments
+            cmd += proc.environ().get("NODE_OPTIONS", "").split()
+        except Exception:
+            cmd.append("--eval")  # environment unreadable: fail safe, own_app_helper says no
+        try:
+            cwd = proc.cwd()
+        except Exception:
+            cwd = ""
+        for a in proc.parents()[:4]:
+            try:
+                chain.append(a.exe())
+            except Exception:
+                chain.append("")
+        return cmd, chain, cwd
+    except Exception:
+        return [], [], ""
+
+
+def scripted(chain, own_pid=0):
+    """Started by a script or an unknown program? Then an unsigned helper in Program Files (Git's cat/cp/env)
+    is only its tool and must not read password stores on its own permit (G49-1)."""
+    # shortcut: a parent that already exited is not seen (Python 3 helper started then quit), upgrade with ETW start events
+    for c in chain:
+        low = (c or "").lower()
+        if c is None:
+            return True  # starter unknown (helper already gone): suspicious
+        if not c:
+            continue  # unreadable = elevated/protected parent (services), not a user-level thief
+        if script_host(c) or os.path.basename(low) == "wmiprvse.exe" \
+                or not (low.startswith(ADMIN_PREFIXES) or in_system_dir(low)) and classify(c, -1, own_pid) == "freeze":
+            # WMI: a remote/scripted start that hides the real starter (G54-1, Git cp copied the Edge store)
+            return True
+    return False
+
+
+CODE_OPTIONS = {"-e", "--eval", "-p", "--print", "-r", "--require", "--import", "-c", "--loader",
+                "--experimental-loader", "--env-file", "--experimental-policy", "--snapshot-blob"}
+
+
+def own_app_helper(exe, cmd, chain, cwd=""):
+    """Script host (node.exe) shipped inside a Store app and started by that same app - e.g. the ChatGPT/Codex
+    browser extension. A thief who borrows that node.exe starts it himself (other starter) or hands it his own
+    script (path outside the package, -e code): both stay frozen.
+    shortcut: a forged parent PID plus code via stdin could still pass; needs a targeted attack on this one app."""
+    pkg = package_dir(exe)
+    if not pkg or not script_host(exe):
+        return False
+    for a in cmd[1:]:
+        low = a.lower()
+        # options that run foreign code (inline, preload, loader) or open a debugger port; "--x v" and "--x=v" alike (A46-1)
+        if low.split("=", 1)[0] in CODE_OPTIONS or low.startswith(("--inspect", "--debug", "--env-file")):
+            return False
+        # any other "--x=value" that loads a file or URL must point into the package too (A47-1: no endless name list)
+        value = low.split("=", 1)[1] if low.startswith("-") and "=" in low else ""
+        if value.startswith(("data:", "http:", "https:")):
+            return False
+        if value.startswith("file:") or "\\" in value or "/" in value:  # any path, also "sub\\..\\..\\x" (V48-1)
+            full = os.path.normpath(os.path.join(cwd or "C:\\", re.sub(r"^file:/*", "", value))).lower()
+            if not full.startswith(pkg + "\\"):
+                return False
+        if not a.startswith("-"):  # the script: relative to the folder the program runs in
+            full = os.path.normpath(os.path.join(cwd or "C:\\", a)).lower()
+            if not full.startswith(pkg + "\\"):
+                return False
+    return any(package_dir(c) == pkg and not script_host(c) for c in chain)
+
+
+def renamed_known(path):
+    """A browser or other store owner under another name (msedge.exe as svc.exe): borrows the vendor's
+    signature. Only known names count - many apps have their own internal name (Roblox: robloxapp.exe)."""
+    orig = original_name(path)
+    # helpers next to the real program (Discord's updater_launcher.exe is "discord.exe" inside) stay trusted
+    return (orig != os.path.basename((path or "").lower()) and any(orig in o for o in STORE_OWNERS.values())
+            and not os.path.isfile(os.path.join(os.path.dirname(path), orig)))
+
+
+def same_program(pid, exe):
+    """Does pid still belong to exe? (PIDs get reused within seconds)"""
+    import psutil
+    if not exe or not os.path.isabs(exe):
+        return True  # nothing to compare with
+    try:
+        return os.path.normcase(psutil.Process(pid).exe()) == os.path.normcase(exe)
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        return True  # no right to read the path: keep the old behaviour
+
+
+def starter_alive(pid, exe, child_start):
+    """Is pid still the program exe that started a child at child_start? A PID taken over later by another
+    process (even of the same program) is younger than the child: never freeze that one (G50-1, G51-1)."""
+    import psutil
+    if not exe or not same_program(pid, exe):
+        return False
+    try:
+        return psutil.Process(pid).create_time() <= child_start + 1  # +1 s: clocks of Sysmon and Windows differ
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        return True  # no right to read it: same_program already matched the path
+
+
+def starter_exe(pid, child_start):
+    """Path of the still running parent pid, if it is older than the child; "" otherwise."""
+    import psutil
+    try:
+        p = psutil.Process(pid)
+        return p.exe() if p.create_time() <= child_start + 1 else ""
+    except psutil.Error:
+        return ""
+
+
 def classify(process_path, pid, own_pid):
     """'ignore' | 'alert' | 'signed' | 'freeze'"""
     p = (process_path or "").lower()
@@ -553,7 +877,10 @@ def classify(process_path, pid, own_pid):
         return "ignore"
     if name in NEVER_FREEZE and os.path.dirname(p) in SYSTEM_DIRS:
         return "alert"
-    if name not in SCRIPT_HOSTS and is_signed(process_path):
+    host = script_host(process_path)  # also a signed python.exe renamed to chrome.exe
+    if os.path.dirname(p) in SYSTEM_DIRS and not host:
+        return "alert"  # dllhost, prevhost, WmiPrvSE ...: freezing would hang Explorer/WMI
+    if not host and not renamed_known(process_path) and is_signed(process_path):
         return "signed"  # verified app (Roblox, Discord, Steam ...): only warn
     return "freeze"
 
@@ -600,6 +927,122 @@ def bait_specs(appdata, localappdata, desktop, documents=None):
     if documents and "onedrive" not in documents.lower():
         specs += [(os.path.join(documents, BAIT_KINDS[k][0]), None, BAIT_KINDS[k][1]()) for k in ("bank", "keepass")]
     return specs
+
+
+COPY_TOOLS = {"esentutl.exe", "robocopy.exe", "certutil.exe", "xcopy.exe", "findstr.exe", "expand.exe", "forfiles.exe",
+              # Git/MSYS and other Unix tools in Program Files: copy or dump a file named on the command line (G54-1)
+              "cp.exe", "cat.exe", "dd.exe", "tar.exe", "head.exe", "tail.exe", "base64.exe", "xxd.exe", "od.exe",
+              "split.exe", "gzip.exe", "zip.exe", "7z.exe", "7za.exe", "rsync.exe", "scp.exe", "install.exe"}
+STORE_CMD_RE = re.compile(r"user data|login data|\bcookies\b|local state|web data|local storage|leveldb|\btdata\b"
+                          r"|logins\.json|key4\.db|robloxcookies|config\.vdf|loginusers\.vdf|ssfn|launcher_accounts"
+                          r"|launcher_msa", re.I)
+CMD_PATH_RE = re.compile(r'[A-Za-z]:\\[^"<>|*?\r\n]*')
+
+
+def long_paths(cmdline):
+    """8.3 short names (USERDA~1, LOGINS~1.JSO, hash forms like USXK3F~1) in a command line -> long names.
+    Segment by segment via GetLongPathNameW: a segment may carry the following arguments ("LOGIND~1 /d out")."""
+    if "~" not in cmdline:
+        return cmdline
+    buf = ctypes.create_unicode_buffer(32768)
+
+    def fix(m):
+        out = []
+        for seg in m.group(0).split("\\"):
+            if "~" in seg and out:
+                words = seg.split(" ")
+                for n in range(len(words), 0, -1):  # longest part that exists (names may contain spaces)
+                    head = " ".join(words[:n])
+                    if ctypes.windll.kernel32.GetLongPathNameW("\\".join(out + [head]), buf, len(buf)):
+                        seg = buf.value.rsplit("\\", 1)[-1] + seg[len(head):]
+                        break
+            out.append(seg)
+        return "\\".join(out)
+    return CMD_PATH_RE.sub(fix, cmdline)
+
+
+def copy_store_match(image, cmdline):
+    """Copy tool whose command line names a password/cookie store? It copies in 0.2 s, faster than the
+    read event arrives: stop it at process start, whoever started it (also WMI or an ended parent)."""
+    return ((os.path.basename(image or "").lower() in COPY_TOOLS or original_name(image) in COPY_TOOLS)
+            and STORE_CMD_RE.search(long_paths(cmdline or "")) is not None)
+
+
+def shell_redirect(image):
+    """Shells whose command line can redirect a file into a copy (G58-4)."""
+    return os.path.basename((image or "").lower()) in ("cmd.exe", "bash.exe", "sh.exe", "powershell.exe", "pwsh.exe")
+
+
+def cmd_args(cmdline):
+    """Split a command line exactly like Windows does for the started program (quotes, backslashes)."""
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    shell32.CommandLineToArgvW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    n = ctypes.c_int()
+    argv = shell32.CommandLineToArgvW(cmdline or "x", ctypes.byref(n))
+    if not argv:
+        return []
+    try:
+        return [argv[i] for i in range(n.value)]
+    finally:
+        ctypes.windll.kernel32.LocalFree(argv)
+
+
+def arg_path(arg, cwd, home=None, root=None):
+    """One argument as a Windows path: MSYS /c/x, /tmp/x, ~/x, /x (Git root) and C:/x forms, relative to the
+    program's folder. home = the store owner's profile, root = the Git folder of an MSYS tool (G57-1)."""
+    a = arg.strip()
+    m = re.match(r"^/([A-Za-z])(/|$)", a)
+    if m:
+        a = m.group(1).upper() + ":\\" + a[3:]
+    elif home and re.match(r"^/tmp(/|$)", a):  # Git for Windows mounts /tmp on the user's TEMP
+        a = os.path.join(home, "AppData", "Local", "Temp") + a[4:]
+    elif home and re.match(r"^~(/|$)", a):
+        a = home + a[1:]
+    elif root and a.startswith("/"):
+        a = root + a
+    a = a.replace("/", "\\")
+    if not a or a.startswith("-"):
+        return ""
+    return os.path.normpath(os.path.join(cwd, a)) if cwd and not os.path.isabs(a) else a
+
+
+def staged_copies(cmdline, cwd=None):
+    """Copies a copy tool already made of a password store named on its command line (G54-1: Git cp started via
+    WMI copies 51 KB before its start event arrives, and WmiPrvSE is no starter to stop). Only a file with exactly
+    the content (SHA-256) of the named store counts, so no other file named there is ever touched (Q55-1: a
+    same-size foreign file on the command line was moved). No age limit: both time stamps can be backdated
+    (G64-1, SetFileTime), and an older copy of the passwords is just as stolen. Store unreadable = nothing."""
+    # every argument, not a regex over the line: unquoted targets with a following option, relative and MSYS
+    # paths were missed (G56-1). Safe to check them all: only a file equal to the store (SHA-256) is moved
+    line = long_paths(cmdline or "")
+    args = cmd_args(line)
+    # option values and dd operands count too: --target-directory=X, of=X (G57-1)
+    raw = [v for a in args[1:] for v in ([a] + ([a.split("=", 1)[1]] if "=" in a else []))]
+    # a shell line (bash -c '...', cmd /c type ...): quoted parts and redirect targets "> x" (G58-4)
+    raw += [m for rx in (r'"([^"]+)"', r"'([^']+)'", r'>>?\s*([^\s"\'<>|&;]+)') for m in re.findall(rx, line)]
+    # ... and every bare word: "| tee x", "| python -c ..." (pipe sinks, A59)
+    raw += [w.strip("\"'()") for w in re.split(r"[\s|;&<>]+", line) if w.strip("\"'()")]
+    prog = (args[0] if args else "").replace("/", "\\").lower()
+    root = args[0][:prog.index("\\usr\\bin\\")] if "\\usr\\bin\\" in prog else None
+    stores = [p for p in (arg_path(a, cwd, root=root) for a in raw) if p and STORE_CMD_RE.search(p) and os.path.isfile(p)]
+    home = next((s[:s.lower().index("\\appdata\\")] for s in stores if "\\appdata\\" in s.lower()), None)
+    paths = [p for p in (arg_path(a, cwd, home, root) for a in raw) if p]
+    found = []
+    for d in paths:
+        if d in stores:  # no .exe skip: a target named x.exe was left alone (G57-1); the SHA match guards
+            continue
+        for src in stores:
+            cand = os.path.join(d, os.path.basename(src)) if os.path.isdir(d) else d
+            try:
+                st = os.stat(cand)
+                if (os.path.isfile(cand) and not same_path(cand, src)
+                        and st.st_size == os.path.getsize(src) and cand not in found
+                        and file_sha256(cand) == file_sha256(src)):
+                    found.append(cand)
+            except OSError:
+                pass
+    return found
 
 
 def clickfix_match(image, parent, cmdline):
@@ -710,7 +1153,9 @@ def secure_data_dir():
     for name in os.listdir(APP_DIR):
         reset(os.path.join(APP_DIR, name), os.path.isdir(os.path.join(APP_DIR, name)))
     # Old data folder in the user profile: do not take over (everyone writes there), only delete.
-    shutil.rmtree(OLD_APP_DIR, ignore_errors=True)
+    remove_tree(OLD_APP_DIR)
+    for old in ("webview", "webview-updater"):  # old window profiles (never worked there, see WEBVIEW_DIR)
+        shutil.rmtree(os.path.join(APP_DIR, old), ignore_errors=True)
 
 
 def install_program():
@@ -727,8 +1172,443 @@ def task_exists():
                           creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
 
 
+TASK_BACKUP = os.path.join(APP_DIR, "task-backup.xml")  # last good task: the watch service restores it
+WATCH_FIXED = os.path.join(APP_DIR, "watch_fixed")  # watch service had to repair the task: BaitGuard reports it
+
+
+def task_raw():
+    """Task definition as XML text ('' if missing). XML instead of text: the text depends on the language."""
+    r = subprocess.run([sysexe("schtasks.exe"), "/query", "/tn", "BaitGuard", "/xml"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    return r.stdout.replace(b"\x00", b"").decode("utf-8", "ignore") if r.returncode == 0 else ""
+
+
+def task_xml():
+    import html
+    return html.unescape(task_raw())
+
+
+def task_ok(raw):
+    import html
+    return bool(raw) and not task_disabled(raw) and not task_foreign(html.unescape(raw))
+
+
+def backup_task():
+    """Keep a copy of the healthy task (only BaitGuard writes the locked data folder)."""
+    raw = task_raw()
+    if not task_ok(raw):
+        return
+    try:
+        with open(TASK_BACKUP, encoding="utf-16") as f:
+            if f.read() == raw:
+                return
+    except (OSError, UnicodeError):
+        pass
+    with open(TASK_BACKUP, "w", encoding="utf-16") as f:  # schtasks /xml wants UTF-16
+        f.write(raw)
+
+
+def scheduler_running():
+    import psutil
+    try:
+        return psutil.win_service_get("Schedule").status() == "running"
+    except (psutil.Error, OSError):
+        return False
+
+
+def restore_task():
+    """Watch service (SYSTEM): task deleted, switched off or redirected -> put the saved copy back.
+    Answer: True if something was repaired."""
+    import html
+    raw = task_raw()
+    if task_ok(raw):
+        return False
+    if not raw and not scheduler_running():
+        return False  # shutdown/boot: Task Scheduler gone, the query failed - the task is not missing
+    disabled_only = bool(raw) and not task_foreign(html.unescape(raw))
+    try:
+        with open(TASK_BACKUP, encoding="utf-16") as f:
+            good = not task_foreign(html.unescape(f.read()))  # a planted copy must not start another program
+    except (OSError, UnicodeError):
+        good = False
+    if good:
+        subprocess.run([sysexe("schtasks.exe"), "/create", "/tn", "BaitGuard", "/xml", TASK_BACKUP, "/f"],
+                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    elif disabled_only:  # no copy yet: at least switch it on again (never a redirected task)
+        subprocess.run([sysexe("schtasks.exe"), "/change", "/tn", "BaitGuard", "/enable"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        log("Autostart-Aufgabe fehlt oder ist umgelenkt, keine gueltige Sicherung")
+        return False
+    log("Autostart-Aufgabe war geloescht, aus oder umgelenkt - vom Waechter repariert")  # at once, in events.log
+    open(WATCH_FIXED, "w").close()
+    return True
+
+
+def task_disabled(xml):
+    """Task switched off (by malware with admin rights)?"""
+    return re.search(r"<Settings>.*?<Enabled>false</Enabled>.*?</Settings>", xml, re.S) is not None
+
+
+def task_runs_only(xml, exe):
+    """Exactly one action, it starts exe, no arguments? (A substring test let 'evil.exe <exe>' or a
+    second action through.)"""
+    cmds = re.findall(r"<Command>\s*\"?([^<\"]*?)\"?\s*</Command>", xml)
+    args = re.findall(r"<Arguments>([^<]*)</Arguments>", xml)
+    return (len(cmds) == 1 and os.path.normcase(cmds[0].strip()) == os.path.normcase(exe)
+            and not any(a.strip() for a in args))
+
+
+def task_triggers_ok(xml):
+    """Logon trigger + 1-minute watchdog trigger, both on and without end, admin rights: as set_autostart makes them."""
+    def block(tag):
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", xml, re.S)
+        return m.group(1) if m else None
+    logon, timer = block("LogonTrigger"), block("TimeTrigger")
+    for b in (logon, timer):
+        if b is None or re.search(r"<Enabled>false</Enabled>|<EndBoundary>|<Duration>", b):
+            return False
+    return "<Interval>PT1M</Interval>" in timer and "<RunLevel>HighestAvailable</RunLevel>" in xml
+
+
+def task_foreign(xml):
+    """Task starts another program than this BaitGuard, or its triggers/rights were changed (malware with admin rights)?"""
+    return getattr(sys, "frozen", False) and bool(xml) and not (task_runs_only(xml, OWN_EXE) and task_triggers_ok(xml))
+
+
+WATCH_SERVICE = "BaitGuardWatch"  # small SYSTEM service: restarts a killed BaitGuard within ~1 s
+
+
+def sc(*args, timeout=30):
+    return subprocess.run([sysexe("sc.exe")] + list(args), capture_output=True, timeout=timeout,
+                          creationflags=subprocess.CREATE_NO_WINDOW).returncode
+
+
+def watch_service_pid():
+    import psutil
+    try:
+        return psutil.win_service_get(WATCH_SERVICE).pid()
+    except (psutil.Error, OSError):
+        return None
+
+
+_CPU_LAST = {}
+
+
+def cpu_report():
+    """Which thread costs CPU, and where: per-thread CPU since the last report plus 100 stack samples (5 s)
+    of the busiest one. Testers measured high load; this shows the cause in events.log without py-spy."""
+    import collections, psutil, traceback
+    try:
+        names = {t.native_id: t.name for t in threading.enumerate()}
+        now, cur = time.time(), {t.id: t.user_time + t.system_time for t in psutil.Process().threads()}
+        last_t = _CPU_LAST.pop("t", None)
+        used = {tid: c - _CPU_LAST.get(tid, 0) for tid, c in cur.items()}
+        _CPU_LAST.update(cur, t=now)
+        if not last_t:
+            return  # first round: no base yet
+        span = now - last_t
+        top = sorted(used.items(), key=lambda x: -x[1])[:4]
+        log("CPU (10 min): " + ", ".join(f"{names.get(tid, tid)} {100 * c / span:.1f} %" for tid, c in top))
+        ident = top[0][0]  # on Windows the Python thread ident is the OS thread ID (also for event-log callbacks)
+        if 100 * top[0][1] / span < 3 or ident not in sys._current_frames():
+            return  # idle, or a native thread (WebView2, Windows): nothing to sample
+        seen = collections.Counter()
+        for _ in range(100):
+            f = sys._current_frames().get(ident)
+            if f is not None:
+                seen[" < ".join(f"{fr.name}:{fr.lineno}" for fr in traceback.extract_stack(f)[::-1][:4])] += 1
+            time.sleep(0.05)
+        log("CPU-Stichprobe: " + " | ".join(f"{n}x {k}" for k, n in seen.most_common(3)))
+    except Exception as e:
+        log(f"CPU-Bericht fehlgeschlagen: {e!r}")
+
+
+def alert_kind(what):
+    """Kind of an alarm (picks the advice in the alert window): a real store or ransomware needs other advice."""
+    return ("store" if "echte Passwoerter" in what else "copy" if "Kopierprogramm" in what
+            else "ransom" if "Ransomware" in what else "tamper" if "BaitGuard zu beenden" in what else "bait")
+
+
+def watch_fix_text(fixed):
+    """Alarm text for an answer of ensure_watch_service()."""
+    return {"stopped": "war gestoppt - wieder gestartet",
+            "changed": "war deaktiviert oder umgelenkt - repariert",
+            "broken": "ist beschaedigt und liess sich nicht neu einrichten - naechster Versuch in 15 Sekunden",
+            "nostart": "laesst sich nicht starten - naechster Versuch in 15 Sekunden"}.get(
+                fixed, "war geloescht - wieder eingerichtet")
+
+
+def ensure_watch_service():
+    """Install/start the watch service. Answer: None = was fine, else what had to be repaired."""
+    import psutil
+    if not getattr(sys, "frozen", False):
+        return None  # development mode: no service
+    import pywintypes
+    want = f'"{OWN_EXE}" --watch-service'
+    try:
+        status = psutil.win_service_get(WATCH_SERVICE).status()
+        bad_cfg = watch_service_config_bad(want)
+    except psutil.NoSuchProcess:
+        status, bad_cfg = None, False
+    if bad_cfg:  # an admin disabled it, pointed it elsewhere, made it wait for another service or run as another account
+        sc("config", WATCH_SERVICE, "type=", "own", "start=", "auto", "binPath=", want, "depend=", "/",
+           "obj=", "LocalSystem")
+        try:
+            watch_service_reset_extra()
+        except pywintypes.error as e:
+            if e.winerror != 1072:  # 1072 = marked for deletion (e.g. "sc delete" while a handle is open)
+                raise
+            return "changed" if recreate_and_start_watch_service(want) else "broken"
+    if status is None:
+        sc("create", WATCH_SERVICE, "binPath=", f'"{OWN_EXE}" --watch-service', "start=", "auto",
+           "DisplayName=", "BaitGuard Watch")
+        sc("description", WATCH_SERVICE, "Restarts BaitGuard immediately if it is killed")
+    sc("failure", WATCH_SERVICE, "reset=", "0", "actions=", "restart/0/restart/0/restart/1000")
+    # only a broken service entry is worth re-creating; 1053 (start timeout under load) and 1058
+    # (disabled, repaired above) are not: 13 = invalid data, 1069 = logon failure, 1068 = dependency failed,
+    # 1072 = still marked for deletion from an earlier attempt
+    if status != "running":
+        rc = sc("start", WATCH_SERVICE)
+        if rc in (13, 1068, 1069, 1072):
+            return "changed" if recreate_and_start_watch_service(want) else "broken"
+        if rc not in (0, 1056):  # 1056 = already running
+            return "nostart"
+    if bad_cfg:
+        return "changed"
+    return None if status == "running" else ("missing" if status is None else "stopped")
+
+
+def watch_service_config_bad(want):
+    """Everything an admin could bend with "sc config", "sc sidtype", "sc privs" or delayed-auto: type, start
+    type, program, dependencies, account, service SID type, privileges."""
+    import win32service as ws
+    scm = ws.OpenSCManager(None, None, ws.SC_MANAGER_CONNECT)
+    try:
+        h = ws.OpenService(scm, WATCH_SERVICE, ws.SERVICE_QUERY_CONFIG)
+        try:
+            typ, start, _err, binpath, _grp, _tag, deps, account, _name = ws.QueryServiceConfig(h)
+            sid = ws.QueryServiceConfig2(h, ws.SERVICE_CONFIG_SERVICE_SID_INFO)
+            privs = ws.QueryServiceConfig2(h, ws.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+            delayed = ws.QueryServiceConfig2(h, ws.SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+        finally:
+            ws.CloseServiceHandle(h)
+    finally:
+        ws.CloseServiceHandle(scm)
+    return (typ & 0xFF != ws.SERVICE_WIN32_OWN_PROCESS or start != ws.SERVICE_AUTO_START
+            or os.path.normcase(binpath) != os.path.normcase(want) or bool(deps)
+            or (account or "").lower() != "localsystem"
+            or sid != ws.SERVICE_SID_TYPE_NONE or bool(privs) or bool(delayed))
+
+
+def watch_service_reset_extra():
+    """Service SID type none, no privilege restriction, not delayed (sc cannot set an empty privilege list)."""
+    import win32service as ws
+    scm = ws.OpenSCManager(None, None, ws.SC_MANAGER_CONNECT)
+    try:
+        h = ws.OpenService(scm, WATCH_SERVICE, ws.SERVICE_CHANGE_CONFIG)
+        try:
+            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, [])
+            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_SERVICE_SID_INFO, ws.SERVICE_SID_TYPE_NONE)
+            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, False)
+        finally:
+            ws.CloseServiceHandle(h)
+    finally:
+        ws.CloseServiceHandle(scm)
+
+
+def recreate_and_start_watch_service(want):
+    """Re-create and start; True only if it really runs afterwards."""
+    if not recreate_watch_service(want):
+        return False
+    sc("failure", WATCH_SERVICE, "reset=", "0", "actions=", "restart/0/restart/0/restart/1000")
+    return sc("start", WATCH_SERVICE) in (0, 1056)
+
+
+def recreate_watch_service(want):
+    """Last resort when the service no longer starts even with a repaired config (e.g. error 13 after
+    "sc sidtype restricted" + "sc privs"): delete and create it fresh.
+    Answer: True = created fresh, False = failed (the old service may stay "marked for deletion" until
+    every handle is closed; the next self-check tries again)."""
+    t = time.time()
+    sc("stop", WATCH_SERVICE)
+    if sc("delete", WATCH_SERVICE) not in (0, 1060, 1072):  # 1060 = gone already, 1072 = already marked
+        return False
+    for _ in range(20):  # deletion finishes only once every handle is closed
+        if sc("create", WATCH_SERVICE, "binPath=", want, "start=", "auto", "DisplayName=", "BaitGuard Watch") == 0:
+            sc("description", WATCH_SERVICE, "Restarts BaitGuard immediately if it is killed")
+            log(f"Waechter-Dienst neu eingerichtet ({time.time() - t:.1f} s)")
+            return True
+        time.sleep(0.5)
+    log(f"Waechter-Dienst nicht neu einrichtbar ({time.time() - t:.1f} s)")
+    return False
+
+
+def stop_watch_service(delete=False):
+    """Before update/uninstall: otherwise the service starts the old BaitGuard again and locks its files."""
+    import psutil
+    time.sleep(0.5)  # the service accepts "stop" only after it has seen clean_exit (polled every 0.2 s)
+    sc("stop", WATCH_SERVICE)
+    for _ in range(50):
+        try:
+            if psutil.win_service_get(WATCH_SERVICE).status() == "stopped":
+                break
+        except psutil.NoSuchProcess:
+            break
+        time.sleep(0.1)
+    if delete:
+        sc("delete", WATCH_SERVICE)
+
+
+def watch_loop(stopped, running, start):
+    """Service core: BaitGuard gone without a clean exit -> start it again via the task (user session).
+    stopped(seconds) waits and says whether the service should end."""
+    last = 0.0
+    while not stopped(0.2):
+        if running():
+            last = 0.0  # came up: the next kill gets restarted at once (no 5-s dead time on repeated kills)
+            continue
+        if clean_exit_marked() and not setup_died() or time.time() - last < 1 or not scheduler_running():
+            continue  # quit by the user/setup/update, just started, or Windows shuts down: let it be
+        last = time.time()
+        start()
+
+
+def run_watch_service():
+    import psutil
+    import pywintypes
+    import servicemanager
+    import win32api
+    import win32event
+    import win32process
+    import win32service
+    import win32serviceutil
+
+    seen = {}  # pid -> process handle: its exit code tells a kill from a clean exit
+
+    def running():
+        # real path, not just the name: a dummy "BaitGuard.exe" elsewhere must not stop the restart
+        me, own = os.getpid(), os.path.normcase(OWN_EXE)
+        pids = {p.info["pid"] for p in psutil.process_iter(["exe", "pid"])
+                if p.info["pid"] != me and os.path.normcase(p.info["exe"] or "") == own}
+        for pid in pids - seen.keys():
+            try:
+                seen[pid] = win32api.OpenProcess(0x101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+            except pywintypes.error:
+                pass
+        for pid in list(seen.keys() - pids):
+            h = seen.pop(pid)
+            # clean exits (quit, shutdown, other instance) return 0; taskkill/TerminateProcess does not.
+            # So an admin who writes clean_exit and then kills still gets the restart and the alarm.
+            if win32process.GetExitCodeProcess(h) != 0 and os.path.exists(CLEAN_EXIT):
+                log("Sauber-beendet-Markierung gefaelscht: BaitGuard wurde abgeschossen - wird neu gestartet")
+                with contextlib.suppress(OSError):
+                    os.remove(CLEAN_EXIT)
+            h.Close()
+        return bool(pids)
+
+    def start():
+        try:
+            restore_task()  # check first: a redirected task must never be run
+        except Exception as e:
+            log(f"Autostart-Aufgabe nicht repariert: {e!r}")
+        # the killed instance still counts as running for a few seconds: /run alone is ignored until then
+        subprocess.run([sysexe("schtasks.exe"), "/end", "/tn", "BaitGuard"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        subprocess.run([sysexe("schtasks.exe"), "/run", "/tn", "BaitGuard"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+    class Svc(win32serviceutil.ServiceFramework):
+        _svc_name_ = WATCH_SERVICE
+        _svc_display_name_ = "BaitGuard Watch"
+
+        def __init__(self, args):
+            super().__init__(args)
+            self.ev = win32event.CreateEvent(None, True, False, None)
+            self.stoppable = False
+
+        def GetAcceptedControls(self):
+            # "stop" only while setup/update/uninstall has announced it (clean_exit); otherwise "sc stop" is refused
+            # by Windows itself. Refusing inside SvcStop would block every later stop with error 1061.
+            return win32service.SERVICE_ACCEPT_STOP if self.stoppable else 0
+
+        def SvcStop(self):
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+            win32event.SetEvent(self.ev)
+
+        def wait(self, t):
+            if clean_exit_marked() != self.stoppable:
+                self.stoppable = not self.stoppable
+                self.ReportServiceStatus(win32service.SERVICE_RUNNING)
+            return win32event.WaitForSingleObject(self.ev, int(t * 1000)) == win32event.WAIT_OBJECT_0
+
+        def SvcDoRun(self):
+            watch_loop(self.wait, running, start)
+
+    servicemanager.Initialize()
+    servicemanager.PrepareToHostSingle(Svc)
+    servicemanager.StartServiceCtrlDispatcher()
+
+
+def refresh_sysmon_config():
+    """The installed Sysmon keeps its old rules after a BaitGuard update: apply the bundled ones once per change."""
+    cfg = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "sysmon-config.xml")
+    exe = next((x for x in (os.path.join(os.environ["SystemRoot"], n) for n in ("Sysmon64.exe", "Sysmon64a.exe"))
+                if os.path.isfile(x)), None)
+    mark = os.path.join(APP_DIR, "sysmon-config.sha256")
+    if not (getattr(sys, "frozen", False) and exe and os.path.isfile(cfg)) or load_json(mark, "") == (h := file_sha256(cfg)):
+        return
+    if subprocess.run([exe, "-c", cfg], capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0:
+        save_json(mark, h)
+
+
+def remove_own_sysmon():
+    """Uninstall: remove Sysmon only if BaitGuard's setup installed it (marker), never a Sysmon of the user."""
+    if not os.path.isfile(os.path.join(PROGRAM_DIR, "sysmon", "installed-by-baitguard")):
+        return
+    for n in ("Sysmon64.exe", "Sysmon64a.exe"):
+        exe = os.path.join(os.environ["SystemRoot"], n)
+        if os.path.isfile(exe):
+            subprocess.run([exe, "-u"], capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def tamper_protection_off():
+    """Defender's tamper protection off? Then admin malware can simply switch Defender off. None = unknown."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Defender\Features") as k:
+            v = winreg.QueryValueEx(k, "TamperProtection")[0]
+    except OSError:
+        return None  # no Defender (other antivirus) or not readable
+    return v not in (5, 1)  # 5 = on (1 on some builds); 4/0 = off
+
+
+HANDLE_AUDIT = "{0CCE9223-69AE-11D9-BED3-505054503030}"  # Handle Manipulation
+
+
+def audit_values():
+    """Current audit setting of our two subcategories: guid -> 0 none, 1 success, 2 failure, 3 both.
+    From "auditpol /backup": numbers instead of localized words ("Erfolg und Fehler")."""
+    import csv, tempfile
+    tmp = os.path.join(tempfile.mkdtemp(), "audit.csv")
+    try:
+        subprocess.run([sysexe("auditpol.exe"), "/backup", f"/file:{tmp}"], check=True, capture_output=True,
+                       timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+        with open(tmp, encoding="utf-8", errors="ignore", newline="") as f:
+            return {r[3].upper(): int(r[6]) for r in csv.reader(f)
+                    if len(r) > 6 and r[3].upper() in (FILE_SYSTEM_AUDIT, HANDLE_AUDIT) and r[6].isdigit()}
+    finally:
+        shutil.rmtree(os.path.dirname(tmp), ignore_errors=True)
+
+
 def set_audit(enable):
     # Success AND failure: the baits are locked, so attacks arrive as "denied"
+    # only on a first install (no last_seen yet): on an existing install the setting is already BaitGuard's own
+    if enable and not os.path.exists(AUDIT_BEFORE) and not os.path.exists(LAST_SEEN):
+        try:  # remember what was set before BaitGuard: the uninstall restores exactly that
+            save_json(AUDIT_BEFORE, audit_values())
+        except Exception as e:
+            log(f"Ueberwachungs-Einstellung nicht gesichert: {e!r}")
     state = "enable" if enable else "disable"
     OWN_AUDIT_CHANGES.append(datetime.datetime.now(datetime.timezone.utc))
     del OWN_AUDIT_CHANGES[:-20]
@@ -736,7 +1616,7 @@ def set_audit(enable):
                     f"/failure:{state}"],
                    check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
     # "Handle Manipulation: Failure" - so that denied accesses (4656) are logged reliably
-    subprocess.run([sysexe("auditpol.exe"), "/set", "/subcategory:{0CCE9223-69AE-11D9-BED3-505054503030}",
+    subprocess.run([sysexe("auditpol.exe"), "/set", f"/subcategory:{HANDLE_AUDIT}",
                     f"/failure:{state}"],
                    check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -894,14 +1774,17 @@ def real_stores(appdata, local, baits, progs):
     baits: lowercase bait paths and roots, progs: Program Files folders."""
     import glob
 
-    def installed(rel):
-        return any(os.path.isfile(os.path.join(d, rel)) for d in list(progs) + [local])
+    def installed(*rels):
+        return any(glob.glob(os.path.join(glob.escape(d), rel)) for d in list(progs) + [local] for rel in rels)
 
     out = []
-    for name, data, exe in (("Chrome", ("Google", "Chrome"), "Google\\Chrome\\Application\\chrome.exe"),
-                            ("Edge", ("Microsoft", "Edge"), "Microsoft\\Edge\\Application\\msedge.exe"),
-                            ("Brave", ("BraveSoftware", "Brave-Browser"), "BraveSoftware\\Brave-Browser\\Application\\brave.exe")):
-        if not installed(exe):
+    for name, data, exes in (("Chrome", ("Google", "Chrome"), ("Google\\Chrome\\Application\\chrome.exe",)),
+                             # newer Edge lives in EdgeCore\<version>\, Edge\Application keeps only helpers
+                             ("Edge", ("Microsoft", "Edge"), ("Microsoft\\Edge\\Application\\msedge.exe",
+                                                              "Microsoft\\EdgeCore\\*\\msedge.exe")),
+                             ("Brave", ("BraveSoftware", "Brave-Browser"),
+                              ("BraveSoftware\\Brave-Browser\\Application\\brave.exe",))):
+        if not installed(*exes):
             continue
         data = os.path.join(local, *data, "User Data")
         out.append((os.path.join(data, "Local State"), False, name))
@@ -911,6 +1794,10 @@ def real_stores(appdata, local, baits, progs):
             profiles = []
         out += [(os.path.join(data, p, f), False, name) for p in profiles
                 for f in ("Login Data", "Web Data", "Network\\Cookies")]
+    if any(os.path.isfile(os.path.join(d, "Mozilla Firefox", "firefox.exe")) for d in progs):
+        ff = glob.escape(os.path.join(appdata, "Mozilla", "Firefox", "Profiles"))
+        out += [(p, False, "Firefox") for f in ("logins.json", "key4.db", "cookies.sqlite")
+                for p in glob.glob(os.path.join(ff, "*", f))]
     if os.path.isfile(os.path.join(local, "Discord", "Update.exe")):
         out.append((os.path.join(appdata, "discord", "Local Storage", "leveldb"), True, "Discord"))
     if os.path.isfile(os.path.join(appdata, "Telegram Desktop", "Telegram.exe")):
@@ -922,7 +1809,8 @@ def real_stores(appdata, local, baits, progs):
     for d in progs:
         steam = os.path.join(d, "Steam")
         if os.path.isfile(os.path.join(steam, "steam.exe")):
-            out += [(p, False, "Steam") for p in [os.path.join(steam, "config", "config.vdf")]
+            out += [(p, False, "Steam") for p in [os.path.join(steam, "config", "config.vdf"),
+                                                   os.path.join(steam, "config", "loginusers.vdf")]
                     + glob.glob(os.path.join(glob.escape(steam), "ssfn*"))]
 
     def is_bait(p):
@@ -948,6 +1836,123 @@ def audit_real_stores(watcher):
     if done != old:
         save_json(STORES, sorted(done))
     watcher.stores = [(p.lower(), name) for p, _, name in stores]
+    # G58-1: a hardlink to the store has another path but the same file ID (and the same audit rule)
+    watcher.store_ids = {fid[0]: name for p, is_dir, name in stores if not is_dir for fid in [file_ident(p)] if fid}
+
+
+def user_roots():
+    """Documents, Desktop, Pictures, Videos, Music (also when moved to OneDrive)."""
+    from win32com.shell import shell, shellcon
+    out = []
+    for csidl in (shellcon.CSIDL_PERSONAL, shellcon.CSIDL_DESKTOPDIRECTORY, shellcon.CSIDL_MYPICTURES,
+                  shellcon.CSIDL_MYVIDEO, shellcon.CSIDL_MYMUSIC):
+        try:
+            d = shell.SHGetFolderPath(0, csidl, None, 0)
+        except Exception:
+            continue
+        if d and os.path.isdir(d) and d not in out:
+            out.append(d)
+    return out
+
+
+RENAME_FLAGS = 0x1 | 0x2 | 0x8  # OBJECT_INHERIT | CONTAINER_INHERIT | INHERIT_ONLY: every file below, not the folder
+
+
+def _rename_ace(sacl):
+    """Index of our rename/delete audit entry (Everyone, DELETE, inherited by everything below) in the SACL, else None."""
+    import win32security
+    everyone = _sids()[0]
+    for i in range(sacl.GetAceCount() if sacl else 0):
+        (ace_type, flags), mask, sid = sacl.GetAce(i)
+        if (ace_type == win32security.SYSTEM_AUDIT_ACE_TYPE and sid == everyone and mask == DELETE
+                and flags & 0x1F == RENAME_FLAGS):  # 0x10 = INHERITED_ACE: never one of ours
+            return i
+    return None
+
+
+def audit_renames(path, on):
+    """Sysmon reports no renaming: an audit entry for DELETE on every file below makes Windows write event 4663
+    (with process ID) for each rename/delete. Reads and writes stay silent - no event flood."""
+    import win32security
+    sd = win32security.GetNamedSecurityInfo(path, win32security.SE_FILE_OBJECT, win32security.SACL_SECURITY_INFORMATION)
+    sacl = sd.GetSecurityDescriptorSacl()
+    i = _rename_ace(sacl)
+    if on == (i is not None):
+        return  # set only when needed: every set creates event 4907
+    if on:
+        sacl = sacl or win32security.ACL()
+        sacl.AddAuditAccessAceEx(win32security.ACL_REVISION_DS, RENAME_FLAGS, DELETE, _sids()[0], True, False)
+    else:
+        sacl.DeleteAce(i)
+    win32security.SetNamedSecurityInfo(path, win32security.SE_FILE_OBJECT, win32security.SACL_SECURITY_INFORMATION,
+                                       None, None, None, sacl)
+
+
+def audit_user_dirs(watcher):
+    """Rename/delete auditing on the user folders (add missing ones) and tell the watcher."""
+    roots = user_roots()
+    old = set(load_json(USER_AUDIT, []))
+    done = set(old)
+    for path in roots:
+        try:
+            audit_renames(path, True)
+            done.add(path)
+        except Exception as e:
+            if path not in STORE_ERRORS:
+                STORE_ERRORS.add(path)
+                log(f"Ueberwachung fuer {path} nicht moeglich: {e!r}")
+    if done != old:
+        save_json(USER_AUDIT, sorted(done))
+    watcher.user_roots = [os.path.normcase(r).rstrip("\\") + "\\" for r in roots]
+
+
+def rename_hit(path, roots):
+    """Event 4663 DELETE on a document in a user folder: it is gone now and next to it lies "name.docx.xyz" or
+    "name.xyz" -> renamed like ransomware does. Moving into the Recycle Bin or plain deleting leaves no such file."""
+    p = os.path.normcase(path or "")
+    if not any(p.startswith(r) for r in roots):
+        return False
+    folder, name = os.path.split(p)
+    stem, ext = os.path.splitext(name)
+    if ext not in DOC_EXT or os.path.exists(path):
+        return False
+    try:
+        names = [e.name.lower() for e in os.scandir(folder)]
+    except OSError:
+        return False
+    for n in names:
+        s2, x2 = os.path.splitext(n)
+        if not x2:
+            continue
+        if s2 == name and x2 not in DOWNLOAD_EXT + SIDECAR_EXT:  # name.docx.xyz: only a sidecar is fine, not .zip/.pdf
+            return True
+        if s2 == stem and not known_ext(x2):  # name.xyz: a converted copy (.webp, .md ...) is fine
+            return True
+    return False
+
+
+SIDECAR_EXT = (".xmp", ".aae", ".json", ".xml", ".txt", ".ini", ".bak", ".old", ".lnk", ".url", ".thm", ".srt",
+               ".vtt", ".log", ".md5", ".sha1", ".sha256", ".sig", ".asc", ".tmp", ".db", ".dat", ".cfg")
+OTHER_TYPES = (".md", ".markdown", ".rst", ".tex", ".webp", ".avif", ".heif", ".mkv", ".webm", ".flac", ".m4a", ".epub")
+_MIME = None
+
+
+def known_ext(ext):
+    """Real file type? Ransomware uses made-up endings like .locked. Only sources a normal user cannot write:
+    HKCR and mimetypes.guess_type also read HKCU Software\Classes, where malware could register ".locked" itself."""
+    global _MIME
+    import mimetypes, winreg
+    ext = ext.lower()
+    if _MIME is None:
+        _MIME = mimetypes.MimeTypes()  # built-in table only, never the registry
+    if ext in DOC_EXT + DOWNLOAD_EXT + SIDECAR_EXT + OTHER_TYPES or _MIME.guess_type("x" + ext)[0] is not None:
+        return True
+    try:  # registered machine-wide by an installed program (admin only)
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Classes" + "\\" + ext, 0,
+                                       winreg.KEY_READ | winreg.KEY_WOW64_64KEY))
+        return True
+    except OSError:
+        return False
 
 
 def bait_dirs(path, root):
@@ -978,6 +1983,24 @@ def file_ident(path):
     return (info[8] << 32) | info[9], (info[5] << 32) | info[6]
 
 
+def remove_tree(path):
+    """Delete a folder. A junction/symlink is only unlinked, never followed: users can plant one in their profile
+    (Python >= 3.8 rmtree already refuses, this does not depend on it)."""
+    try:
+        os.rmdir(path) if is_reparse(path) else shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def unlink_profile_junctions():
+    """The window profile lives in the user-writable %LOCALAPPDATA%: a planted junction there would make this admin
+    process create (and on close delete) the profile somewhere else. Remove such links before the window starts."""
+    for d in (os.path.dirname(WEBVIEW_DIR), WEBVIEW_DIR, WEBVIEW_DIR + "-updater"):
+        if is_reparse(d):
+            log(f"Fensterprofil war eine Verknuepfung - entfernt: {d}")
+            remove_tree(d)
+
+
 def is_reparse(path):
     """Junction/symlink? Malware could replace a bait folder with a junction to C:\\Windows
     so that BaitGuard (with admin rights) creates files or changes permissions there."""
@@ -995,6 +2018,20 @@ def bait_chain(path, root):
         chain.append(d)
         d = os.path.dirname(d)
     return chain
+
+
+def lost_bait(path, root):
+    """Our bait still lies there but is missing from the list (baits.json lost, e.g. in a power cut)? Own folder:
+    it holds only our bait. Desktop/documents: the file carries our lock and auditing, a user's own file never does.
+    Without this the bait stayed locked but nobody reacted to it any more."""
+    if not os.path.isfile(path):
+        return False
+    if root:
+        return not real_app_moved_in(path, root)
+    try:
+        return is_protected(path, False)
+    except Exception:  # unreadable permissions: not provably ours, hands off
+        return False
 
 
 def install_baits():
@@ -1019,8 +2056,7 @@ def install_baits():
     for path, root, _ in specs:
         # Never write into folders of real programs: only create if the folder does not exist yet.
         # Folder missing -> create it; it holds only our bait (list lost) -> take it over again
-        orphan = root and os.path.isfile(path) and not real_app_moved_in(path, root)
-        if path not in known and path not in retired and (not os.path.exists(root or path) or orphan):
+        if path not in known and path not in retired and (not os.path.exists(root or path) or lost_bait(path, root)):
             state.append({"path": path, "root": root, "ids": []})
     keep = []
     custom_paths = {c["path"] for c in custom_baits()}
@@ -1031,7 +2067,8 @@ def install_baits():
             if s not in keep:  # keep entry: the next run tries again
                 keep.append(s)
             log(f"Koeder {s['path']} nicht ausgelegt: {e!r}")
-    save_state(keep)
+    if keep != load_state():  # runs every 15 s: do not write to the disk when nothing changed
+        save_state(keep)
     return keep, problems
 
 
@@ -1119,6 +2156,8 @@ def save_json(path, data):
     text = json.dumps(data, indent=1)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())  # without it a hard power-off can leave the replaced file empty (bait list lost)
     os.replace(path + ".tmp", path)
     WRITTEN[path] = text
 
@@ -1156,6 +2195,38 @@ def ransom_hit(path, eid):
         return name.endswith(DOC_EXT)
     stem, ext = os.path.splitext(name)
     return eid == 11 and stem.endswith(DOC_EXT) and ext not in DOC_EXT + DOWNLOAD_EXT
+
+
+MAGIC = {".pdf": (b"%PDF",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+         ".docx": (b"PK\x03\x04",), ".xlsx": (b"PK\x03\x04",), ".pptx": (b"PK\x03\x04",), ".odt": (b"PK\x03\x04",),
+         ".ods": (b"PK\x03\x04",), ".zip": (b"PK\x03\x04", b"PK\x05\x06"), ".doc": (b"\xd0\xcf\x11\xe0",),
+         ".xls": (b"\xd0\xcf\x11\xe0",), ".ppt": (b"\xd0\xcf\x11\xe0",), ".rtf": (b"{\\rtf",), ".7z": (b"7z\xbc\xaf",),
+         ".rar": (b"Rar!",), ".psd": (b"8BPS",)}
+
+
+def looks_intact(path):
+    """Does the file start like its type (PNG header, PDF, ZIP...)? Encrypted files do not."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(512)
+    except OSError:
+        return False
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".mp4", ".mov", ".heic"):
+        return head[4:8] in (b"ftyp", b"moov", b"wide", b"mdat", b"free")
+    if ext in (".txt", ".csv"):
+        try:
+            return b"\0" not in head and bool(head.decode("utf-8") or True)
+        except UnicodeDecodeError:
+            return False
+    return head.startswith(MAGIC.get(ext, (b"\0\0\0\0\0",)))
+
+
+def ransom_score(hits):
+    """A deleted document that exists again under the same name and still starts like its type was replaced
+    (an app saving or regenerating pictures): counts 0.1 (G57-2, G58-3: 60 replaced PNGs froze a normal
+    script). Rewritten unreadable under the same name = encrypted: counts fully (B58-1)."""
+    return sum(0.1 if eid == 26 and os.path.exists(path) and looks_intact(path) else 1 for _, path, eid in hits)
 
 
 def version_tuple(v):
@@ -1345,6 +2416,59 @@ for _lang, _texts in {
 # {0}, {1} = variable parts (paths, names, numbers); a language may reorder them.
 MORE_LANGS = ("en", "es", "fr", "it", "nl", "pt", "pl", "tr", "ru")
 MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
+    ("Fensterprofil war eine Verknuepfung - entfernt: {0}", "Window profile was a link - removed: {0}", "El perfil de la ventana era un enlace - eliminado: {0}", "Le profil de la fenêtre était un lien - supprimé : {0}", "Il profilo della finestra era un collegamento - rimosso: {0}", "Vensterprofiel was een koppeling - verwijderd: {0}", "O perfil da janela era um link - removido: {0}", "Profil okna był dowiązaniem - usunięto: {0}", "Pencere profili bir bağlantıydı - kaldırıldı: {0}", "Профиль окна был ссылкой - удалён: {0}"),
+    ("Nur bestätigen, wenn du das gerade selbst in BaitGuard angeklickt hast.", "Only confirm if you just clicked this yourself in BaitGuard.", "Confirma solo si acabas de hacer clic en esto tú mismo en BaitGuard.", "Ne confirme que si tu viens de cliquer toi-même sur cette action dans BaitGuard.", "Conferma solo se hai appena cliccato tu stesso su questa azione in BaitGuard.", "Bevestig alleen als je hier zelf net in BaitGuard op hebt geklikt.", "Confirme apenas se acabou de clicar nisto você mesmo no BaitGuard.", "Potwierdź tylko, jeśli właśnie sam to kliknąłeś w BaitGuard.", "Yalnızca bunu az önce BaitGuard'da kendin tıkladıysan onayla.", "Подтверждайте, только если вы сами только что нажали это в BaitGuard."),
+    ("Diesen Köder löschen?\n{0}", "Delete this bait?\n{0}", "¿Eliminar este cebo?\n{0}", "Supprimer cet appât ?\n{0}", "Eliminare questa esca?\n{0}", "Dit lokaas verwijderen?\n{0}", "Excluir esta isca?\n{0}", "Usunąć tę przynętę?\n{0}", "Bu yem silinsin mi?\n{0}", "Удалить эту приманку?\n{0}"),
+    ("Eingefrorenes Programm fortsetzen? Es bekommt auch wieder Internet.\n{0}", "Resume the frozen program? It also gets internet access again.\n{0}", "¿Reanudar el programa congelado? También vuelve a tener acceso a Internet.\n{0}", "Reprendre le programme gelé ? Il retrouve aussi l'accès à Internet.\n{0}", "Riprendere il programma congelato? Riavrà anche l'accesso a Internet.\n{0}", "Het bevroren programma hervatten? Het krijgt ook weer internettoegang.\n{0}", "Retomar o programa congelado? Ele também volta a ter acesso à internet.\n{0}", "Wznowić zamrożony program? Odzyska też dostęp do internetu.\n{0}", "Dondurulan program sürdürülsün mü? İnternet erişimi de geri verilir.\n{0}", "Возобновить замороженную программу? Ей также вернётся доступ в интернет.\n{0}"),
+    ("Datei aus der Quarantäne zurückholen? Sie wurde als gefährlich eingestuft.\n{0}", "Restore the file from quarantine? It was rated as dangerous.\n{0}", "¿Restaurar el archivo de la cuarentena? Se consideró peligroso.\n{0}", "Restaurer le fichier de la quarantaine ? Il a été jugé dangereux.\n{0}", "Ripristinare il file dalla quarantena? È stato giudicato pericoloso.\n{0}", "Het bestand uit quarantaine terugzetten? Het werd als gevaarlijk beoordeeld.\n{0}", "Restaurar o arquivo da quarentena? Ele foi considerado perigoso.\n{0}", "Przywrócić plik z kwarantanny? Został uznany za niebezpieczny.\n{0}", "Dosya karantinadan geri alınsın mı? Tehlikeli olarak değerlendirildi.\n{0}", "Вернуть файл из карантина? Он был признан опасным.\n{0}"),
+    ("Alle Internet-Sperren aufheben?", "Lift all internet blocks?", "¿Levantar todos los bloqueos de Internet?", "Lever tous les blocages Internet ?", "Rimuovere tutti i blocchi Internet?", "Elke internetblokkering opheffen?", "Remover todos os bloqueios de internet?", "Zdjąć wszystkie blokady internetu?", "Tüm internet engelleri kaldırılsın mı?", "Снять все блокировки интернета?"),
+    ("Alle Köder löschen?", "Delete all baits?", "¿Eliminar todos los cebos?", "Supprimer tous les appâts ?", "Eliminare tutte le esche?", "Al het lokaas verwijderen?", "Excluir todas as iscas?", "Usunąć wszystkie przynęty?", "Tüm yemler silinsin mi?", "Удалить все приманки?"),
+    ("Dieses Programm immer erlauben? BaitGuard meldet es dann nicht mehr.\n{0}", "Always allow this program? BaitGuard will no longer report it.\n{0}", "¿Permitir siempre este programa? BaitGuard ya no lo notificará.\n{0}", "Toujours autoriser ce programme ? BaitGuard ne le signalera plus.\n{0}", "Consentire sempre questo programma? BaitGuard non lo segnalerà più.\n{0}", "Dit programma altijd toestaan? BaitGuard meldt het dan niet meer.\n{0}", "Permitir sempre este programa? O BaitGuard não o reportará mais.\n{0}", "Zawsze zezwalać na ten program? BaitGuard nie będzie go już zgłaszał.\n{0}", "Bu programa her zaman izin verilsin mi? BaitGuard artık bildirmeyecek.\n{0}", "Всегда разрешать эту программу? BaitGuard больше не будет о ней сообщать.\n{0}"),
+    ("Schutzfunktionen ausschalten oder auf „Nur warnen“ stellen?", "Switch protections off or set them to \"Warn only\"?", "¿Desactivar protecciones o ponerlas en «Solo avisar»?", "Désactiver des protections ou les mettre sur « Avertir seulement » ?", "Disattivare le protezioni o impostarle su «Solo avvisa»?", "Beveiligingen uitschakelen of op \"Alleen waarschuwen\" zetten?", "Desligar proteções ou defini-las como \"Só avisar\"?", "Wyłączyć ochronę lub ustawić „Tylko ostrzegaj”?", "Korumalar kapatılsın mı veya \"Yalnızca uyar\" olarak ayarlansın mı?", "Отключить защиту или переключить на «Только предупреждать»?"),
+    ("Defender-Manipulationsschutz", "Defender tamper protection", "Protección contra alteraciones de Defender", "Protection contre les falsifications de Defender", "Protezione antimanomissione di Defender", "Defender-manipulatiebeveiliging", "Proteção contra adulteração do Defender", "Ochrona przed naruszeniami w Defenderze", "Defender kurcalama koruması", "Защита от подделки Defender"),
+    ("ist aus - Schadsoftware mit Admin-Rechten kann Defender abschalten. Einschalten: Windows-Sicherheit > Viren- und Bedrohungsschutz > Einstellungen", "is off - malware with admin rights can switch Defender off. Turn on: Windows Security > Virus & threat protection > Settings", "está desactivada - el malware con derechos de administrador puede apagar Defender. Activar: Seguridad de Windows > Protección antivirus y contra amenazas > Configuración", "est désactivée - un logiciel malveillant avec droits d'administrateur peut arrêter Defender. Activer : Sécurité Windows > Protection contre les virus et menaces > Paramètres", "è disattivata - un malware con diritti di amministratore può spegnere Defender. Attivare: Sicurezza di Windows > Protezione da virus e minacce > Impostazioni", "staat uit - malware met beheerdersrechten kan Defender uitschakelen. Inschakelen: Windows-beveiliging > Virus- en bedreigingsbeveiliging > Instellingen", "está desativada - malware com direitos de administrador pode desligar o Defender. Ativar: Segurança do Windows > Proteção contra vírus e ameaças > Configurações", "jest wyłączona - złośliwe oprogramowanie z prawami administratora może wyłączyć Defendera. Włącz: Zabezpieczenia Windows > Ochrona przed wirusami i zagrożeniami > Ustawienia", "kapalı - yönetici haklarına sahip kötü amaçlı yazılım Defender'ı kapatabilir. Açmak için: Windows Güvenliği > Virüs ve tehdit koruması > Ayarlar", "выключена - вредоносная программа с правами администратора может отключить Defender. Включить: Безопасность Windows > Защита от вирусов и угроз > Параметры"),
+    ("BaitGuard-Waechter", "BaitGuard watch service", "Servicio de vigilancia de BaitGuard", "Service de surveillance BaitGuard", "Servizio di sorveglianza BaitGuard", "BaitGuard-bewakingsdienst", "Serviço de vigilância do BaitGuard", "Usługa nadzoru BaitGuard", "BaitGuard izleme hizmeti", "Служба наблюдения BaitGuard"),
+    ("laesst sich nicht starten - naechster Versuch in 15 Sekunden", "does not start - next attempt in 15 seconds",
+     "no arranca - siguiente intento en 15 segundos", "ne démarre pas - nouvel essai dans 15 secondes",
+     "non si avvia - prossimo tentativo tra 15 secondi", "start niet - volgende poging over 15 seconden",
+     "não arranca - próxima tentativa em 15 segundos", "nie uruchamia się - kolejna próba za 15 sekund",
+     "başlamıyor - sonraki deneme 15 saniye içinde", "не запускается - следующая попытка через 15 секунд"),
+    ("ist beschaedigt und liess sich nicht neu einrichten - naechster Versuch in 15 Sekunden",
+     "is damaged and could not be set up again - next attempt in 15 seconds",
+     "está dañado y no se pudo volver a configurar - siguiente intento en 15 segundos",
+     "est endommagé et n'a pas pu être réinstallé - nouvel essai dans 15 secondes",
+     "è danneggiato e non è stato possibile reinstallarlo - prossimo tentativo tra 15 secondi",
+     "is beschadigd en kon niet opnieuw worden ingericht - volgende poging over 15 seconden",
+     "está danificado e não foi possível reinstalá-lo - próxima tentativa em 15 segundos",
+     "jest uszkodzona i nie dało się jej ponownie skonfigurować - kolejna próba za 15 sekund",
+     "hasar görmüş ve yeniden kurulamadı - sonraki deneme 15 saniye içinde",
+     "повреждена и не удалось создать её заново - следующая попытка через 15 секунд"),
+    ("war deaktiviert oder umgelenkt - repariert", "was disabled or redirected - repaired",
+     "estaba desactivado o desviado - reparado", "était désactivé ou détourné - réparé",
+     "era disattivato o deviato - riparato", "was uitgeschakeld of omgeleid - hersteld",
+     "estava desativado ou desviado - reparado", "był wyłączony lub przekierowany - naprawiony",
+     "devre dışı bırakılmış veya yönlendirilmişti - onarıldı", "был отключён или перенаправлен - восстановлен"),
+    ("war gestoppt - wieder gestartet", "was stopped - started again", "estaba detenido - iniciado de nuevo", "était arrêté - redémarré", "era fermato - riavviato", "was gestopt - opnieuw gestart", "estava parado - iniciado novamente", "był zatrzymany - uruchomiono ponownie", "durdurulmuştu - yeniden başlatıldı", "был остановлен - запущен снова"),
+    ("Waechter-Dienst nicht eingerichtet: {0}", "watch service not set up: {0}", "servicio de vigilancia no configurado: {0}", "service de surveillance non configuré : {0}", "servizio di sorveglianza non configurato: {0}", "bewakingsdienst niet ingesteld: {0}", "serviço de vigilância não configurado: {0}", "usługa nadzoru nie skonfigurowana: {0}", "izleme hizmeti kurulmadı: {0}", "служба наблюдения не настроена: {0}"),
+    ("Kopierprogramm {0} war schon beendet - Starter wird gestoppt: {1} (PID {2})", "Copy tool {0} had already exited - stopping the program that started it: {1} (PID {2})", "La herramienta de copia {0} ya había terminado - deteniendo su iniciador: {1} (PID {2})", "L'outil de copie {0} était déjà terminé - arrêt de son lanceur : {1} (PID {2})", "Lo strumento di copia {0} era già terminato - arresto del programma che l'ha avviato: {1} (PID {2})", "Kopieerprogramma {0} was al beëindigd - het programma dat het startte wordt gestopt: {1} (PID {2})", "A ferramenta de cópia {0} já tinha terminado - parando o iniciador: {1} (PID {2})", "Narzędzie kopiujące {0} już się zakończył - zatrzymywanie programu startowego: {1} (PID {2})", "Kopyalama aracı {0} zaten kapanmıştı - başlatıcısı durduruluyor: {1} (PID {2})", "Программа копирования {0} уже завершился - останавливается запустившая его программа: {1} (PID {2})"),
+    ("startete ein anderes Programm - repariert", "started another program - repaired", "iniciaba otro programa - reparado", "lançait un autre programme - réparé", "avviava un altro programma - riparato", "startte een ander programma - hersteld", "iniciava outro programa - reparado", "uruchamiał inny program - naprawiono", "başka bir program başlatıyordu - onarıldı", "запускал другую программу - исправлено"),
+    ("Sysmon-Regeln nicht aktualisiert: {0}", "Sysmon rules not updated: {0}", "Reglas de Sysmon no actualizadas: {0}", "Règles Sysmon non mises à jour : {0}", "Regole Sysmon non aggiornate: {0}", "Sysmon-regels niet bijgewerkt: {0}", "Regras do Sysmon não atualizadas: {0}", "Reguły Sysmon nie zaktualizowane: {0}", "Sysmon kuralları güncellenmedi: {0}", "Правила Sysmon не обновлены: {0}"),
+    ("Alte Internet-Sperre aufgehoben: {0}", "Old internet block lifted: {0}", "Bloqueo de Internet antiguo levantado: {0}", "Ancien blocage Internet levé : {0}", "Vecchio blocco Internet rimosso: {0}", "Oude internetblokkering opgeheven: {0}", "Bloqueio de internet antigo removido: {0}", "Stara blokada internetu zniesiona: {0}", "Eski internet engeli kaldırıldı: {0}", "Старая блокировка интернета снята: {0}"),
+    ("Prozessschutz nicht gesetzt", "process protection not set", "protección del proceso no establecida",
+     "protection du processus non définie", "protezione del processo non impostata", "procesbeveiliging niet ingesteld",
+     "proteção do processo não definida", "ochrona procesu nie ustawiona", "işlem koruması ayarlanmadı",
+     "защита процесса не установлена"),
+    ("Zwischenablage-Besitzer: {0} (PID {1})", "clipboard owner: {0} (PID {1})", "propietario del portapapeles: {0} (PID {1})",
+     "propriétaire du presse-papiers : {0} (PID {1})", "proprietario degli appunti: {0} (PID {1})",
+     "eigenaar klembord: {0} (PID {1})", "dono da área de transferência: {0} (PID {1})", "właściciel schowka: {0} (PID {1})",
+     "pano sahibi: {0} (PID {1})", "владелец буфера обмена: {0} (PID {1})"),
+    ("Meldefenster", "message window", "ventana de aviso", "fenêtre d'alerte", "finestra di avviso", "meldingsvenster",
+     "janela de aviso", "okno komunikatu", "uyarı penceresi", "окно сообщения"),
+    ("ist seit dem letzten BaitGuard-Start noch eingefroren", "is still frozen since BaitGuard last started",
+     "sigue congelado desde el último inicio de BaitGuard", "est toujours gelé depuis le dernier démarrage de BaitGuard",
+     "è ancora congelato dall'ultimo avvio di BaitGuard", "is nog bevroren sinds de laatste start van BaitGuard",
+     "continua congelado desde o último início do BaitGuard", "jest nadal zamrożony od ostatniego uruchomienia BaitGuard",
+     "BaitGuard'ın son başlatılmasından beri hâlâ dondurulmuş", "всё ещё заморожен с последнего запуска BaitGuard"),
     # ---- baits
     ("Koeder fehlte (verschoben/geloescht) - neu ausgelegt, das Original wird weiter an seiner Datei-ID erkannt",
      "bait was missing (moved/deleted) - planted again, the original is still recognised by its file ID",
@@ -1431,6 +2555,78 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
      "était désactivé - réactivé", "era disattivato - riattivato", "was uitgeschakeld - weer ingeschakeld",
      "estava desligada - ligada novamente", "była wyłączona - ponownie włączona", "kapatılmıştı - yeniden açıldı",
      "было выключено - снова включено"),
+    ("Sauber-beendet-Markierung gefaelscht: BaitGuard wurde abgeschossen - wird neu gestartet",
+     "Clean-exit marker forged: BaitGuard was killed - restarting", "Marca de cierre limpio falsificada: BaitGuard fue cerrado a la fuerza - reiniciando",
+     "Marque d'arrêt propre falsifiée : BaitGuard a été tué - redémarrage", "Segno di uscita pulita falsificato: BaitGuard è stato terminato - riavvio",
+     "Markering netjes afgesloten vervalst: BaitGuard is afgeschoten - wordt herstart", "Marca de saída limpa falsificada: o BaitGuard foi terminado - a reiniciar",
+     "Znacznik czystego wyjścia podrobiony: BaitGuard został zabity - ponowne uruchomienie", "Temiz çıkış işareti sahte: BaitGuard sonlandırıldı - yeniden başlatılıyor",
+     "Метка чистого выхода подделана: BaitGuard был убит - перезапуск"),
+    ("war ausgeschaltet oder veraendert - vom Waechter repariert", "was turned off or changed - repaired by the watch service",
+     "estaba desactivada o modificada - reparada por el vigilante", "était désactivée ou modifiée - réparée par le gardien",
+     "era disattivata o modificata - riparata dal guardiano", "was uitgeschakeld of gewijzigd - hersteld door de bewaker",
+     "estava desligada ou alterada - reparada pelo vigia", "była wyłączona lub zmieniona - naprawiona przez strażnika",
+     "kapatılmış veya değiştirilmişti - bekçi tarafından onarıldı", "была выключена или изменена - восстановлена сторожем"),
+    ("Autostart-Aufgabe nicht repariert: {0}", "Autostart task not repaired: {0}",
+     "Tarea de inicio automático no reparada: {0}", "Tâche de démarrage automatique non réparée : {0}",
+     "Attività di avvio automatico non riparata: {0}", "Autostart-taak niet hersteld: {0}",
+     "Tarefa de inicialização automática não reparada: {0}", "Zadanie autostartu nie zostało naprawione: {0}",
+     "Otomatik başlatma görevi onarılmadı: {0}", "Задача автозапуска не восстановлена: {0}"),
+    ("Fenster laedt nicht (WebView2) - Schutz laeuft trotzdem", "Window does not load (WebView2) - protection keeps running",
+     "La ventana no carga (WebView2) - la protección sigue activa", "La fenêtre ne se charge pas (WebView2) - la protection continue",
+     "La finestra non si carica (WebView2) - la protezione resta attiva", "Venster laadt niet (WebView2) - bescherming blijft actief",
+     "A janela não carrega (WebView2) - a proteção continua ativa", "Okno się nie ładuje (WebView2) - ochrona nadal działa",
+     "Pencere yüklenmiyor (WebView2) - koruma çalışmaya devam ediyor", "Окно не загружается (WebView2) - защита продолжает работать"),
+    ("Autostart-Aufgabe war geloescht, aus oder umgelenkt - vom Waechter repariert",
+     "Autostart task was deleted, off or redirected - repaired by the watch service",
+     "La tarea de inicio automático estaba borrada, desactivada o redirigida - reparada por el vigilante",
+     "La tâche de démarrage automatique était supprimée, désactivée ou détournée - réparée par le gardien",
+     "L'attività di avvio automatico era eliminata, disattivata o deviata - riparata dal guardiano",
+     "Autostart-taak was verwijderd, uit of omgeleid - hersteld door de bewaker",
+     "A tarefa de inicialização automática estava apagada, desligada ou redirecionada - reparada pelo vigia",
+     "Zadanie autostartu było usunięte, wyłączone lub przekierowane - naprawione przez strażnika",
+     "Otomatik başlatma görevi silinmiş, kapatılmış veya yönlendirilmişti - bekçi tarafından onarıldı",
+     "Задача автозапуска была удалена, выключена или перенаправлена - восстановлена сторожем"),
+    ("Windows meldet ab oder faehrt herunter - BaitGuard beendet sich sauber",
+     "Windows is logging off or shutting down - BaitGuard exits cleanly",
+     "Windows cierra la sesión o se apaga - BaitGuard se cierra correctamente",
+     "Windows ferme la session ou s'arrête - BaitGuard se ferme proprement",
+     "Windows si disconnette o si spegne - BaitGuard si chiude correttamente",
+     "Windows meldt af of sluit af - BaitGuard sluit netjes af",
+     "O Windows termina a sessão ou desliga-se - o BaitGuard fecha corretamente",
+     "Windows wylogowuje lub wyłącza się - BaitGuard kończy pracę poprawnie",
+     "Windows oturumu kapatıyor veya kapanıyor - BaitGuard düzgünce kapanıyor",
+     "Windows завершает сеанс или выключается - BaitGuard корректно завершает работу"),
+    ("Autostart-Aufgabe fehlt oder ist umgelenkt, keine gueltige Sicherung",
+     "Autostart task missing or redirected, no valid backup",
+     "Falta la tarea de inicio automático o está redirigida, sin copia válida",
+     "Tâche de démarrage automatique absente ou détournée, aucune sauvegarde valide",
+     "Attività di avvio automatico mancante o deviata, nessuna copia valida",
+     "Autostart-taak ontbreekt of is omgeleid, geen geldige back-up",
+     "Tarefa de inicialização automática ausente ou redirecionada, sem cópia válida",
+     "Brak zadania autostartu lub jest przekierowane, brak ważnej kopii",
+     "Otomatik başlatma görevi yok veya yönlendirilmiş, geçerli yedek yok",
+     "Задача автозапуска отсутствует или перенаправлена, нет годной копии"),
+    ("Fenster wurde gar nicht erstellt", "Window was not created at all", "La ventana ni siquiera se creó",
+     "La fenêtre n'a même pas été créée", "La finestra non è stata nemmeno creata", "Venster is helemaal niet aangemaakt",
+     "A janela nem sequer foi criada", "Okno w ogóle nie zostało utworzone", "Pencere hiç oluşturulmadı",
+     "Окно вообще не было создано"),
+    ("Fenster (WebView2): {0}", "Window (WebView2): {0}", "Ventana (WebView2): {0}", "Fenêtre (WebView2) : {0}",
+     "Finestra (WebView2): {0}", "Venster (WebView2): {0}", "Janela (WebView2): {0}", "Okno (WebView2): {0}",
+     "Pencere (WebView2): {0}", "Окно (WebView2): {0}"),
+    ("Abgezweigte Passwortdatenbank in Quarantaene verschoben", "Copied password database moved to quarantine",
+     "Base de datos de contraseñas copiada movida a cuarentena",
+     "Base de mots de passe copiée déplacée en quarantaine",
+     "Database di password copiato spostato in quarantena",
+     "Gekopieerde wachtwoorddatabase naar quarantaine verplaatst",
+     "Base de dados de senhas copiada movida para a quarentena",
+     "Skopiowana baza haseł przeniesiona do kwarantanny",
+     "Kopyalanan şifre veritabanı karantinaya taşındı",
+     "Скопированная база паролей перемещена в карантин"),
+    ("kopiert Passwoerter/Cookies mit einem Kopierprogramm", "copies passwords/cookies with a copy tool",
+     "copia contraseñas/cookies con una herramienta de copia", "copie des mots de passe/cookies avec un outil de copie",
+     "copia password/cookie con uno strumento di copia", "kopieert wachtwoorden/cookies met een kopieerprogramma",
+     "copia senhas/cookies com uma ferramenta de cópia", "kopiuje hasła/pliki cookie narzędziem do kopiowania",
+     "bir kopyalama aracıyla şifreleri/çerezleri kopyalıyor", "копирует пароли/cookie программой копирования"),
     ("laeuft nicht - BaitGuard ist blind", "is not running - BaitGuard is blind", "no está en marcha - BaitGuard está ciego",
      "ne fonctionne pas - BaitGuard est aveugle", "non è in esecuzione - BaitGuard è cieco", "draait niet - BaitGuard is blind",
      "não está em execução - o BaitGuard está cego", "nie działa - BaitGuard jest ślepy", "çalışmıyor - BaitGuard kör",
@@ -1503,6 +2699,24 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
      "Échec de la vérification supplémentaire : ", "Controllo aggiuntivo non riuscito: ", "Extra controle mislukt: ",
      "Falha na verificação adicional: ", "Dodatkowe sprawdzanie nie powiodło się: ", "Ek denetim başarısız: ",
      "Ошибка дополнительной проверки: "),
+    ("CPU-Stichprobe: ", "CPU sample: ", "Muestra de CPU: ", "Échantillon CPU : ", "Campione CPU: ", "CPU-steekproef: ",
+     "Amostra de CPU: ", "Próbka CPU: ", "CPU örneği: ", "Выборка ЦП: "),
+    ("CPU-Bericht fehlgeschlagen: ", "CPU report failed: ", "Informe de CPU fallido: ", "Échec du rapport CPU : ",
+     "Rapporto CPU non riuscito: ", "CPU-rapport mislukt: ", "Relatório de CPU falhou: ", "Raport CPU nieudany: ",
+     "CPU raporu başarısız: ", "Отчёт ЦП не удался: "),
+    ("Waechter-Dienst neu eingerichtet ({0} s)", "Watch service set up again ({0} s)", "Servicio vigilante reconfigurado ({0} s)",
+     "Service gardien réinstallé ({0} s)", "Servizio guardiano reinstallato ({0} s)", "Bewakerdienst opnieuw ingericht ({0} s)",
+     "Serviço vigia reinstalado ({0} s)", "Usługa strażnika skonfigurowana ponownie ({0} s)", "Bekçi hizmeti yeniden kuruldu ({0} s)",
+     "Служба-сторож создана заново ({0} с)"),
+    ("Waechter-Dienst nicht neu einrichtbar ({0} s)", "Watch service could not be set up again ({0} s)",
+     "No se pudo reconfigurar el servicio vigilante ({0} s)", "Impossible de réinstaller le service gardien ({0} s)",
+     "Impossibile reinstallare il servizio guardiano ({0} s)", "Bewakerdienst kon niet opnieuw worden ingericht ({0} s)",
+     "Não foi possível reinstalar o serviço vigia ({0} s)", "Nie można ponownie skonfigurować usługi strażnika ({0} s)",
+     "Bekçi hizmeti yeniden kurulamadı ({0} s)", "Не удалось создать службу-сторож заново ({0} с)"),
+    ("Ueberwachungs-Einstellung nicht gesichert: ", "Audit setting not saved: ", "Configuración de auditoría no guardada: ",
+     "Paramètre d'audit non sauvegardé : ", "Impostazione di controllo non salvata: ", "Controle-instelling niet opgeslagen: ",
+     "Definição de auditoria não guardada: ", "Ustawienie inspekcji nie zapisane: ", "Denetim ayarı kaydedilmedi: ",
+     "Настройка аудита не сохранена: "),
     ("auditpol zuruecksetzen fehlgeschlagen: ", "Resetting auditpol failed: ", "Error al restablecer auditpol: ",
      "Échec de la réinitialisation d'auditpol : ", "Ripristino di auditpol non riuscito: ", "auditpol terugzetten mislukt: ",
      "Falha ao redefinir o auditpol: ", "Nie udało się zresetować auditpol: ", "auditpol sıfırlanamadı: ",
@@ -1542,6 +2756,8 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
     # ---- event and report words
     ("Info", "Info", "Info", "Info", "Info", "Info", "Info", "Info", "Bilgi", "Инфо"),
     ("INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "INFO", "BİLGİ", "ИНФО"),
+    ("ABGEWEHRT", "BLOCKED", "BLOQUEADO", "BLOQUÉ", "BLOCCATO", "AFGEWEERD", "BLOQUEADO", "ZABLOKOWANO", "ENGELLENDİ",
+     "ОТРАЖЕНО"),
     ("MANIPULATION", "TAMPERING", "MANIPULACIÓN", "MANIPULATION", "MANOMISSIONE", "MANIPULATIE", "ADULTERAÇÃO",
      "MANIPULACJA", "KURCALAMA", "ВМЕШАТЕЛЬСТВО"),
     (") hat ", "): ", "): ", ") : ", "): ", "): ", "): ", "): ", "): ", "): "),
@@ -1703,10 +2919,37 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
      "plik hosts: ", "hosts dosyası: ", "файл hosts: "),
     ("Ereignis-Verbraucher ", "Event consumer ", "Consumidor de eventos ", "Consommateur d'événements ", "Consumer di eventi ",
      "Gebeurtenisconsumer ", "Consumidor de eventos ", "Konsument zdarzeń ", "Olay tüketicisi ", "Потребитель событий "),
+    ("Schnelle Reaktion nicht moeglich (Fehler ", "Fast reaction not possible (error ", "Reacción rápida no posible (error ",
+     "Réaction rapide impossible (erreur ", "Reazione rapida non possibile (errore ", "Snelle reactie niet mogelijk (fout ",
+     "Reação rápida não é possível (erro ", "Szybka reakcja niemożliwa (błąd ", "Hızlı tepki mümkün değil (hata ",
+     "Быстрая реакция невозможна (ошибка "),
+    ("Schnelle Reaktion wieder aktiv", "Fast reaction active again", "Reacción rápida activa de nuevo",
+     "Réaction rapide de nouveau active", "Reazione rapida di nuovo attiva", "Snelle reactie weer actief",
+     "Reação rápida ativa de novo", "Szybka reakcja znów aktywna", "Hızlı tepki yeniden etkin", "Быстрая реакция снова активна"),
+    ("\n... weitere Stellen im Protokoll", "\n... more locations in the log", "\n... más ubicaciones en el registro",
+     "\n... autres emplacements dans le journal", "\n... altre posizioni nel registro", "\n... meer locaties in het logboek",
+     "\n... mais locais no log", "\n... więcej miejsc w dzienniku", "\n... diğer konumlar günlükte",
+     "\n... другие места в журнале"),
     ("\n... und ", "\n... and ", "\n... y ", "\n... et ", "\n... e ", "\n... en ", "\n... e ", "\n... i ", "\n... ve ", "\n... и ещё "),
     (" weitere (siehe Protokoll)", " more (see log)", " más (ver el registro)", " de plus (voir le journal)",
      " altri (vedi il registro)", " meer (zie logboek)", " a mais (veja o log)", " więcej (zobacz dziennik)",
      " tane daha (günlüğe bak)", " (см. журнал)"),
+    ("Herkunft PID ", "Origin PID ", "Origen PID ", "Origine PID ", "Origine PID ", "Herkomst PID ", "Origem PID ",
+     "Pochodzenie PID ", "Köken PID ", "Происхождение PID "),
+    (" | Ordner ", " | Folder ", " | Carpeta ", " | Dossier ", " | Cartella ", " | Map ", " | Pasta ", " | Folder ",
+     " | Klasör ", " | Папка "),
+    (" | Starter ", " | Started by ", " | Iniciado por ", " | Lancé par ", " | Avviato da ", " | Gestart door ",
+     " | Iniciado por ", " | Uruchomiony przez ", " | Başlatan ", " | Запущен из "),
+    ("hat sich in den Autostart eingetragen. Warst du das nicht, ist es verdaechtig.",
+     "added itself to autostart. If that wasn't you, it is suspicious.",
+     "se ha añadido al inicio automático. Si no fuiste tú, es sospechoso.",
+     "s’est ajouté au démarrage automatique. Si ce n’était pas vous, c’est suspect.",
+     "si è aggiunto all’avvio automatico. Se non sei stato tu, è sospetto.",
+     "heeft zich aan autostart toegevoegd. Was jij dat niet, dan is het verdacht.",
+     "adicionou-se à inicialização automática. Se não foi você, é suspeito.",
+     "dodał się do autostartu. Jeśli to nie ty, to podejrzane.",
+     "kendini otomatik başlatmaya ekledi. Sen değilsen şüpheli.",
+     "добавил себя в автозапуск. Если это были не вы, это подозрительно."),
     ("\nNicht verifiziert. Hast du gerade nichts installiert, ist das verdaechtig. Defender prueft die Dateien.",
      "\nNot verified. If you didn't just install something, this is suspicious. Defender is checking the files.",
      "\nNo verificado. Si no acabas de instalar nada, esto es sospechoso. Defender está revisando los archivos.",
@@ -1863,6 +3106,16 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
      "Odmowa kwarantanny: {0} w rzeczywistości leży w {1} (junction?)",
      "Karantina reddedildi: {0} aslında {1} altında (junction?)",
      "Карантин отклонён: {0} на самом деле находится в {1} (junction?)"),
+    ("Kopie einer Passwortdatenbank nicht in Quarantaene verschiebbar: {0}",
+     "Copy of a password database could not be quarantined: {0}",
+     "No se pudo poner en cuarentena la copia de una base de contraseñas: {0}",
+     "Impossible de mettre en quarantaine la copie d'une base de mots de passe : {0}",
+     "Impossibile mettere in quarantena la copia di un database di password: {0}",
+     "Een gekopieerde wachtwoorddatabase kon niet in quarantaine: {0}",
+     "Não foi possível pôr em quarentena a cópia de uma base de senhas: {0}",
+     "Nie można przenieść do kwarantanny kopii bazy haseł: {0}",
+     "Parola veritabanı kopyası karantinaya alınamadı: {0}",
+     "Не удалось поместить в карантин копию базы паролей: {0}"),
     ("In Quarantaene: ", "Quarantined: ", "En cuarentena: ", "En quarantaine : ", "In quarantena: ", "In quarantaine: ",
      "Em quarentena: ", "W kwarantannie: ", "Karantinada: ", "В карантине: "),
     ("Aus Quarantaene wiederhergestellt: ", "Restored from quarantine: ", "Restaurado de la cuarentena: ",
@@ -1898,6 +3151,11 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
      "Échec du redémarrage d'Explorer : ", "Riavvio di Explorer non riuscito: ", "Verkenner opnieuw starten mislukt: ",
      "Falha ao reiniciar o Explorer: ", "Nie udało się ponownie uruchomić Eksploratora: ", "Explorer yeniden başlatılamadı: ",
      "Не удалось перезапустить Проводник: "),
+    (" nach Immer-erlauben fortgesetzt, Internet-Sperre aufgehoben", " resumed after Always allow, internet block lifted",
+     " reanudado tras Permitir siempre, bloqueo de internet levantado", " repris après Toujours autoriser, blocage internet levé",
+     " ripreso dopo Consenti sempre, blocco internet rimosso", " hervat na Altijd toestaan, internetblokkade opgeheven",
+     " retomado após Permitir sempre, bloqueio de internet removido", " wznowiony po Zawsze zezwalaj, blokada internetu zdjęta",
+     " Her zaman izin ver sonrası devam etti, internet engeli kaldırıldı", " возобновлён после «Всегда разрешать», блокировка интернета снята"),
     (" vom Benutzer fortgesetzt, Internet-Sperre aufgehoben", " resumed by the user, internet block lifted",
      " reanudado por el usuario, bloqueo de Internet levantado", " repris par l'utilisateur, blocage Internet levé",
      " ripreso dall'utente, blocco Internet rimosso", " door de gebruiker hervat, internetblokkering opgeheven",
@@ -1949,6 +3207,9 @@ MORE_TEXT = [  # (German, en, es, fr, it, nl, pt, pl, tr, ru)
     ("Fenster nicht gezeigt: ", "Window not shown: ", "Ventana no mostrada: ", "Fenêtre non affichée : ",
      "Finestra non mostrata: ", "Venster niet getoond: ", "Janela não exibida: ", "Nie pokazano okna: ",
      "Pencere gösterilemedi: ", "Окно не показано: "),
+    ("Fenster nicht nach hinten: ", "Window not moved to back: ", "Ventana no enviada al fondo: ", "Fenêtre non mise en arrière-plan : ",
+     "Finestra non spostata dietro: ", "Venster niet naar achteren: ", "Janela não enviada para trás: ", "Nie przeniesiono okna do tyłu: ",
+     "Pencere arkaya alınamadı: ", "Окно не перемещено назад: "),
     ("Fenster nicht enttarnt: ", "Window not uncloaked: ", "Ventana no desocultada: ", "Fenêtre non démasquée : ",
      "Finestra non resa visibile: ", "Venster niet zichtbaar gemaakt: ", "Janela não reexibida: ", "Nie odkryto okna: ",
      "Pencere görünür yapılamadı: ", "Окно не раскрыто: "),
@@ -2137,6 +3398,14 @@ def is_allowed(path, allowed=None):
         return False
 
 
+def can_allow(path):
+    """May the user allow this program for good? Never script hosts (python/node/powershell run any code),
+    never Windows' own programs (esentutl & co. copy stores) and never BaitGuard itself."""
+    win = os.path.normcase(os.environ.get("SystemRoot", "C:\\Windows")) + os.sep
+    return (bool(path) and path.lower().endswith(".exe") and os.path.isfile(path) and not script_host(path)
+            and not os.path.normcase(path).startswith(win) and os.path.normcase(path) != os.path.normcase(OWN_EXE))
+
+
 def allow_program(path):
     allowed = [a for a in load_json(ALLOWED, []) if isinstance(a, dict)
                and os.path.normcase(str(a.get("path", ""))) != os.path.normcase(path)]
@@ -2148,11 +3417,12 @@ def unallow_program(path):
     save_json(ALLOWED, [a for a in load_json(ALLOWED, []) if isinstance(a, dict) and a.get("path") != path])
 
 
-def quarantine_ok(path):
-    """Only programs from user folders: never Windows, Program Files or script programs (your Python!)."""
+def quarantine_ok(path, copy=False):
+    """Only programs from user folders: never Windows, Program Files or script programs (your Python!).
+    copy=True: a proven store copy (same SHA-256) may be named node.exe or python.exe (G58-2)."""
     p = (path or "").lower()
     return (bool(p) and os.path.isfile(path) and not in_system_dir(p) and not p.startswith(ADMIN_PREFIXES)
-            and os.path.basename(p) not in SCRIPT_HOSTS and p != OWN_EXE)
+            and (copy or os.path.basename(p) not in SCRIPT_HOSTS) and p != OWN_EXE)
 
 
 @contextlib.contextmanager
@@ -2188,20 +3458,22 @@ def same_path(a, b):
     return bool(a) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
-def quarantine_file(path):
+def quarantine_file(path, copy=False):
     """Move a killed program into the locked folder. Returns: new path or None."""
-    if not SETTINGS["quarantine"] or not quarantine_ok(path):
+    if not SETTINGS["quarantine"] or not quarantine_ok(path, copy):
         return None
     os.makedirs(QUARANTINE_DIR, exist_ok=True)
     for _ in range(10):  # the killed process releases the file only after a moment
         try:
             with pinned(path) as real:
-                if not same_path(real, path) or is_reparse(real) or not quarantine_ok(real):
+                if not same_path(real, path) or is_reparse(real) or not quarantine_ok(real, copy):
                     log(f"Quarantaene abgelehnt: {path} liegt in Wirklichkeit unter {real} (Junction?)")
                     return None
                 digest = file_sha256(real)
                 dest = os.path.join(QUARANTINE_DIR, digest + ".quarantine")
                 shutil.move(real, dest)
+            subprocess.run([sysexe("icacls.exe"), dest, "/reset", "/Q"], capture_output=True, timeout=30,
+                           creationflags=subprocess.CREATE_NO_WINDOW)  # inherit admin-only from the folder
             break
         except OSError:
             time.sleep(0.5)
@@ -2255,12 +3527,53 @@ def delete_quarantined(qid):
     return ""
 
 
+def machine_roots():
+    """DER root certificates of the machine store only (only admins change it). Python's default context also
+    trusts roots in the user's own store, which any program of the user can add."""
+    c = ctypes.WinDLL("crypt32", use_last_error=True)
+    c.CertOpenStore.restype = c.CertEnumCertificatesInStore.restype = ctypes.c_void_p
+    c.CertOpenStore.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p]
+    c.CertEnumCertificatesInStore.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    c.CertCloseStore.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+
+    class CTX(ctypes.Structure):
+        _fields_ = [("enc", ctypes.c_uint), ("data", ctypes.POINTER(ctypes.c_ubyte)), ("size", ctypes.c_uint)]
+
+    out = []
+    for name in ("ROOT", "AuthRoot"):  # AuthRoot: roots Windows downloads on demand
+        store = c.CertOpenStore(10, 0, None, 0x20000 | 0x8000, name)  # SYSTEM_W, LOCAL_MACHINE | READONLY
+        if not store:
+            continue
+        cur = None
+        while True:
+            cur = c.CertEnumCertificatesInStore(store, cur)
+            if not cur:
+                break
+            ctx = ctypes.cast(cur, ctypes.POINTER(CTX)).contents
+            out.append(ctypes.string_at(ctx.data, ctx.size))
+        c.CertCloseStore(store, 0)
+    return out
+
+
+def https_opener():
+    """Update downloads: no proxy (user setting) and only machine root certificates - a proxy or root
+    certificate set up without admin rights cannot fake an update that then runs as admin."""
+    import ssl, urllib.request
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for der in machine_roots():
+        try:
+            ctx.load_verify_locations(cadata=der)
+        except ssl.SSLError:
+            pass  # a broken certificate in the store must not stop the update
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+
+
 def latest_release():
     """(tag, ZIP URL, SHA256 URL) of the newest GitHub release."""
     import urllib.request
     req = urllib.request.Request(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
                                  headers={"User-Agent": "BaitGuard", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with https_opener().open(req, timeout=15) as r:
         data = json.load(r)
     prefix = f"https://github.com/{GITHUB_REPO}/releases/download/"
     urls = {a.get("name", ""): a.get("browser_download_url", "") for a in data.get("assets", [])}
@@ -2276,8 +3589,10 @@ def install_update(zip_url, sha_url):
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     z = os.path.join(work, "new.zip")
-    urllib.request.urlretrieve(zip_url, z)
-    with urllib.request.urlopen(sha_url, timeout=15) as r:
+    web = https_opener()
+    with web.open(zip_url, timeout=30) as r, open(z, "wb") as f:
+        shutil.copyfileobj(r, f)
+    with web.open(sha_url, timeout=15) as r:
         want = r.read().decode().split()[0].lower()
     if file_sha256(z) != want:
         raise ValueError("Checksum mismatch - update cancelled")
@@ -2299,20 +3614,25 @@ def install_update(zip_url, sha_url):
         subprocess.Popen([exe, "--updater"], cwd=new, creationflags=flags)
 
 
-def load_settings(data=None):
-    """settings.json -> SETTINGS. Unknown keys or wrong values: keep the default."""
-    data = load_json(SETTINGS_FILE, {}) if data is None else data
-    SETTINGS.clear()
-    SETTINGS.update(DEFAULT_SETTINGS)
+def parse_settings(data):
+    """Checked settings as a new dict. Unknown keys or wrong values: keep the default."""
+    out = dict(DEFAULT_SETTINGS)
     if isinstance(data, dict):
-        SETTINGS.update({k: v for k, v in data.items()
-                         if k in DEFAULT_SETTINGS and type(v) is type(DEFAULT_SETTINGS[k])})
-    if SETTINGS["reaction"] not in REACTIONS:
-        SETTINGS["reaction"] = "freeze"
-    if SETTINGS["full_scan_days"] not in SCAN_DAYS:
-        SETTINGS["full_scan_days"] = 30
-    if SETTINGS["language"] not in LANGS:
-        SETTINGS["language"] = "auto"
+        out.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS and type(v) is type(DEFAULT_SETTINGS[k])})
+    if out["reaction"] not in REACTIONS:
+        out["reaction"] = "freeze"
+    if out["full_scan_days"] not in SCAN_DAYS:
+        out["full_scan_days"] = 30
+    if out["language"] not in LANGS:
+        out["language"] = "auto"
+    return out
+
+
+def load_settings(data=None):
+    """settings.json -> SETTINGS."""
+    new = parse_settings(load_json(SETTINGS_FILE, {}) if data is None else data)
+    SETTINGS.clear()
+    SETTINGS.update(new)
 
 
 def uninstall_baits():
@@ -2333,9 +3653,21 @@ def uninstall_baits():
                 unaudit_store(path)
             except Exception as e:
                 log(f"Ueberwachung von {path} nicht entfernt: {e!r}")
+        for path in load_json(USER_AUDIT, []):
+            try:
+                audit_renames(path, False)
+            except Exception as e:
+                log(f"Ueberwachung von {path} nicht entfernt: {e!r}")
         unblock_internet()  # do not leave firewall blocks orphaned
         try:
-            set_audit(False)
+            before = load_json(AUDIT_BEFORE, None)
+            if not before:
+                set_audit(False)  # no record from before BaitGuard (older version): switch off as before
+            for guid, v in (before or {}).items():  # back to exactly what the user had
+                subprocess.run([sysexe("auditpol.exe"), "/set", f"/subcategory:{guid}",
+                                f"/success:{'enable' if v & 1 else 'disable'}",
+                                f"/failure:{'enable' if v & 2 else 'disable'}"],
+                               check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
         except Exception as e:
             log(f"auditpol zuruecksetzen fehlgeschlagen: {e}")
         shutil.rmtree(APP_DIR, ignore_errors=True)
@@ -2349,7 +3681,8 @@ def set_autostart(enable):
     Second trigger every minute = watchdog: if BaitGuard is killed, it runs again shortly after."""
     if enable:
         if getattr(sys, "frozen", False):
-            action = f"New-ScheduledTaskAction -Execute '{os.path.join(PROGRAM_DIR, 'BaitGuard.exe')}'"
+            exe = os.path.join(PROGRAM_DIR, 'BaitGuard.exe').replace("'", "''")
+            action = f"New-ScheduledTaskAction -Execute '{exe}'"
         else:  # development mode: script directly (less secure, files live in the user folder)
             pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             action = (f"New-ScheduledTaskAction -Execute '{pythonw}' "
@@ -2392,6 +3725,35 @@ def mark_seen(dt):
             f.write(dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
 
 
+def flush_session(name):
+    """Ask Windows to deliver the collected events of one event log session now. Returns the Windows error code."""
+    trace = ctypes.windll.advapi32.ControlTraceW
+    trace.argtypes = [ctypes.c_uint64, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_ulong]
+    size = 120 + 4096  # EVENT_TRACE_PROPERTIES (64 bit) + room for the log file name and the session name
+    buf = ctypes.create_string_buffer(size)
+    struct.pack_into("<I", buf, 0, size)  # Wnode.BufferSize
+    struct.pack_into("<I", buf, 44, 0x20000)  # Wnode.Flags = WNODE_FLAG_TRACED_GUID
+    struct.pack_into("<II", buf, 112, 120 + 2048, 120)  # LogFileNameOffset, LoggerNameOffset
+    return trace(0, name, buf, 3)  # 3 = EVENT_TRACE_CONTROL_FLUSH
+
+
+def flush_events():
+    """Windows hands over events only once a second: enough time for a stealer to send what it read. Flushing
+    often cuts the reaction from about 0.8 s to about 0.03 s (measured). If it fails, only the old delay is back."""
+    # Sysmon, PowerShell 4104. Missing (Sysmon not installed, event log service restarting): try again every 5 s
+    retry = {"EventLog-" + SYSMON_CHANNEL.replace("/", "-"): 0, "EventLog-Application": 0}
+    failed = False
+    while True:
+        rc = flush_session("EventLog-Security")
+        if bool(rc) != failed:
+            failed = bool(rc)
+            log(f"Info: Schnelle Reaktion nicht moeglich (Fehler {rc})" if rc else "Info: Schnelle Reaktion wieder aktiv")
+        for name, when in retry.items():
+            if time.time() >= when and flush_session(name):
+                retry[name] = time.time() + 5
+        time.sleep(5 if rc else 0.02)
+
+
 class Watcher:
     """Subscribes to security events live and freezes anyone who touches a bait."""
     # 4656 = access requested (also DENIED), 4663 = access done, 4719 = audit changed, 1102 = log cleared
@@ -2412,6 +3774,10 @@ class Watcher:
         self.q = out_queue
         self.own_pid = os.getpid()
         self.seen = {}
+        self.parents = {}  # pid (Sysmon event 1) -> (parent pid, parent exe, own exe, start time): PIDs get reused
+        # reader that had already ended when its read event came, and whose start event (with the parent) had
+        # not arrived yet: pid -> (event, what, time). The start event that follows then stops the starter.
+        self.gone = {}
         self.replay_after = None  # replay: everything up to here was already reported live
         self.planned_stop = False  # last stop was planned (setup/update/user): do not replay its process access
         self.paths, self.ids = set(), set()
@@ -2420,7 +3786,10 @@ class Watcher:
         self.broken = False
         self.raw_logged = set()  # programs whose raw disk access is already logged
         self.counts, self.counts_t = {}, time.time()  # events per type: shows in the log what costs CPU
+        self.counts_lock = threading.Lock()
         self.stores = []  # [(path_lower, name)] real password stores with read auditing
+        self.store_ids = {}  # file ID -> name of the store (hardlinks, G58-1)
+        self.user_roots = []  # normcase user folders with rename/delete auditing (end with a backslash)
         self.once = {}  # key -> time: report only once (per PID, path, domain ...)
         self.ps_parts = {}  # ScriptBlockId -> {part number: text}: long scripts come in parts
         self.ransom = {}  # pid -> times of suspicious file changes
@@ -2496,15 +3865,24 @@ class Watcher:
         k = f'{ev["provider"].split("-")[-1]} {ev["id"]}'
         self.counts[k] = self.counts.get(k, 0) + 1
         if time.time() - self.counts_t > 600:
-            top = sorted(self.counts.items(), key=lambda x: -x[1])[:6]
-            log("Ereignisse (10 min): " + ", ".join(f"{n} x {k}" for k, n in top))
-            self.counts, self.counts_t = {}, time.time()
+            with self.counts_lock:  # several event-log callbacks run in parallel: report once, not twice
+                due = time.time() - self.counts_t > 600
+                if due:
+                    counts, self.counts, self.counts_t = self.counts, {}, time.time()
+            if due:
+                top = sorted(counts.items(), key=lambda x: -x[1])[:6]
+                line = "Ereignisse (10 min): " + ", ".join(f"{n} x {k}" for k, n in top)
+                log_summary(line[:20], line)  # key = line start, so counts that differ by a few still dedup
+                threading.Thread(target=cpu_report, daemon=True).start()  # not in the callback: samples 5 s
         if not live and self.replay_after and ev["time"] and ev["time"] <= self.replay_after:
             return  # already reported live (query rounds down to whole seconds)
         if ev["provider"] == DEFENDER_PROVIDER:
             problem = defender_problem(ev)
             # 1121 often reports the same blocked file every second
             if problem and (ev["id"] != 1121 or self._once(("1121", ev["data"].get("Path", "").lower()), 3600)):
+                path = ev["data"].get("Path") or ""
+                if "\n" in first_place(path):
+                    log("Info: " + path)  # the warning itself only names the first place
                 self.report("Windows Defender", problem, alarm=ev["id"] not in (1117, 1121))
             return
         if ev["provider"] == "Microsoft-Windows-PowerShell":
@@ -2524,11 +3902,18 @@ class Watcher:
             return
         if ev["id"] in (4656, 4663):
             store = store_hit(ev["object"], self.stores)
+            if not store and ev["id"] == 4663 and self.store_ids and ev["object"].lower() not in self.paths:
+                fid = file_ident(ev["object"])  # only events for audited files reach here: rare, not per browser read
+                store = fid and self.store_ids.get(fid[0])
             if store:  # before is_bait: browsers read constantly, file_ident per event would be expensive
                 if ev["id"] == 4663 and SETTINGS["guard_stores"]:
                     self._store_read(ev, store, live)
                 return
-        if ev["id"] not in (4656, 4663) or not self.is_bait(ev["object"]):
+        if ev["id"] not in (4656, 4663):
+            return
+        if not self.is_bait(ev["object"]):
+            if ev["id"] == 4663 and ev["mask"] & DELETE and self.user_roots:
+                self._renamed(ev, live)
             return
         what = access_text(ev["mask"], ev["failed"])
         self._act(ev, what, live)
@@ -2566,8 +3951,35 @@ class Watcher:
             ev["object"] = "BaitGuard"
             self._act(ev, "versucht BaitGuard zu beenden/anzuhalten/zu manipulieren", live)
         elif ev["id"] == 1:
+            pp = ev["data"].get("ParentProcessId")
+            if pp and str(pp).isdigit():  # every start: a short-lived reader can be any program (type, certutil, ls)
+                pimg, start = ev["data"].get("ParentImage", ""), ev["time"].timestamp() if ev["time"] else time.time()
+                if not os.path.isabs(pimg):
+                    # Sysmon writes "-" when it could not name the parent, sometimes even while it runs (G51-2): ask
+                    # Windows, but only a process older than the child counts. Otherwise no path = never a target,
+                    # or whatever now owns that PID gets frozen (G50-1 froze Hansard's node.exe)
+                    pimg = starter_exe(int(pp), start)
+                self.parents[ev["pid"]] = (int(pp), pimg, ev["process"], start)
+                if len(self.parents) > 500:
+                    self.parents.pop(next(iter(self.parents)))
+            g = self.gone.pop(ev["pid"], None)
+            if g and time.time() - g[2] < 30 and self._parent(ev["pid"], g[0]["process"]):
+                self._act(g[0], g[1], live)  # the read came first: now the starter is known, stop it
             cmd = ev["data"].get("CommandLine", "")
-            if clickfix_match(ev["process"], ev["data"].get("ParentImage", ""), cmd) and self._once(("cmd", ev["pid"])):
+            # own key: a read event of the same pid that came first must not use up this hit
+            if SETTINGS["guard_stores"] and copy_store_match(ev["process"], cmd) and self._once(("copy", ev["pid"]), 600):
+                ev["object"] = cmd[:300]
+                self._act(ev, "kopiert Passwoerter/Cookies mit einem Kopierprogramm", live)
+                if live:  # the shell around it may redirect the copy: "bash -c 'cat <store> > x'" (G58-4)
+                    threading.Thread(target=self._take_copies, daemon=True, args=(
+                        cmd + " " + ev["data"].get("ParentCommandLine", ""), ev["data"].get("CurrentDirectory"))).start()
+            elif (live and SETTINGS["guard_stores"] and shell_redirect(ev["process"])
+                    and STORE_CMD_RE.search(long_paths(cmd)) and self._once(("copy", ev["pid"]), 600)):
+                # cmd /c type <store> > x, Copy-Item <store> x, [IO.File]::Copy(...) copy without a copy tool (G58-4,
+                # B62-1); the read event freezes the shell, this finds the file. Safe: only SHA-equal copies move
+                threading.Thread(target=self._take_copies, args=(cmd, ev["data"].get("CurrentDirectory")),
+                                 daemon=True).start()
+            elif clickfix_match(ev["process"], ev["data"].get("ParentImage", ""), cmd) and self._once(("cmd", ev["pid"]), 600):
                 ev["object"] = cmd[:300]
                 self._act(ev, "Verdaechtiger Befehl aus Ausfuehren-Dialog/Explorer (ClickFix?)", live)
         elif ev["id"] == 20:
@@ -2592,7 +4004,7 @@ class Watcher:
                    and not any(dl == s or dl.endswith("." + s) for s in IP_LOOKUP + ("discord.com", "discordapp.com"))
                    and classify(ev["process"], ev["pid"], self.own_pid) == "freeze")
             if bad:
-                if self._once(("dns", ev["pid"])):
+                if self._once(("dns", ev["pid"]), 600):
                     self.report(f"{ev['process']} (PID {ev['pid']})", f"kontaktiert {domain} - typischer Versandweg "
                                 "von Datendieben. NICHT eingefroren. Kennst du das Programm nicht: beenden und PC scannen")
             elif self._once(("dns", proc, dl)):
@@ -2603,42 +4015,102 @@ class Watcher:
         if not live or not SETTINGS["guard_ransom"]:
             return
         path = ev["data"].get("TargetFilename", "")
-        if not ransom_hit(path, ev["id"]) or classify(ev["process"], ev["pid"], self.own_pid) != "freeze":
+        if ransom_hit(path, ev["id"]):
+            self._ransom_count(ev, path, live)
+
+    def _renamed(self, ev, live):
+        """Security event 4663 DELETE in a user folder: renamed to "name.docx.xyz"? Works without Sysmon too."""
+        if live and SETTINGS["guard_ransom"] and rename_hit(ev["object"], self.user_roots):
+            self._ransom_count(ev, ev["object"], live)
+
+    def _ransom_count(self, ev, path, live):
+        if classify(ev["process"], ev["pid"], self.own_pid) != "freeze":
             return
         now = time.time()
-        times = [t for t in self.ransom.get(ev["pid"], []) if now - t < RANSOM_WINDOW] + [now]
-        self.ransom[ev["pid"]] = times
+        hits = [h for h in self.ransom.get(ev["pid"], []) if now - h[0] < RANSOM_WINDOW] + [(now, path, ev["id"])]
+        self.ransom[ev["pid"]] = hits
         if len(self.ransom) > 200:  # do not grow forever
-            self.ransom = {k: v for k, v in self.ransom.items() if now - v[-1] < RANSOM_WINDOW}
-        if len(times) >= RANSOM_LIMIT:
+            self.ransom = {k: v for k, v in self.ransom.items() if now - v[-1][0] < RANSOM_WINDOW}
+        if ransom_score(hits) >= RANSOM_LIMIT:
             self.ransom.pop(ev["pid"], None)
             ev["object"] = os.path.dirname(path)
-            self._act(ev, f"veraendert/loescht viele Dateien in kurzer Zeit ({len(times)} in {RANSOM_WINDOW} s) "
+            self._act(ev, f"veraendert/loescht viele Dateien in kurzer Zeit ({len(hits)} in {RANSOM_WINDOW} s) "
                           "- Ransomware?", live)
 
     def _store_read(self, ev, store, live):
         """Read access to a real password/cookie store (not a bait)."""
         proc = ev["process"].lower()
         name = os.path.basename(proc)
-        if name in SCRIPT_HOSTS:
-            if classify(ev["process"], ev["pid"], self.own_pid) == "freeze" and self._once(("store", ev["pid"])):
-                # do not freeze: could be your own script (bot, Claude Code)
-                self.report(f"{name} (PID {ev['pid']})", f"liest echte Passwoerter/Cookies von {store} - NICHT "
-                            "eingefroren (Skript-Programm). Warst du es nicht: Programm beenden und PC scannen")
+        # package_dir first: the origin lookup costs ~0.1 s, every other script host must freeze without it
+        origin = process_origin(ev["pid"]) if package_dir(proc) and script_host(ev["process"]) else None
+        if origin and own_app_helper(ev["process"], *origin):
+            if self._once(("storelog", proc, store, datetime.date.today())):
+                log(f"Info: {ev['process']} liest {store} (erlaubt)")
+            return
+        if script_host(ev["process"]):
+            # main route of real stealers (python/node/powershell): freeze + block internet before the upload.
+            # Your own script gets "Resume"; reaction "warn" in the settings only reports.
+            if classify(ev["process"], ev["pid"], self.own_pid) == "freeze" and self._once(("store", ev["pid"]), 600):
+                self._act(ev, f"liest echte Passwoerter/Cookies von {store}", live)
+                if origin:  # Store app helper that failed the origin check: keep the real call as evidence (after freezing)
+                    log(f"Info: Herkunft PID {ev['pid']}: {' '.join(origin[0])[:300]} | Ordner {origin[2]} | Starter {' < '.join(origin[1])}")
             return
         # Windows services and installed programs (only admins write there) may; thieves run from the user folder
         # (signed loader + foreign DLL: signed only counts for its own program there; Fishstrap reads the Roblox cookie)
         decision = classify(ev["process"], ev["pid"], self.own_pid)
-        local = os.environ.get("LOCALAPPDATA", "").lower()
-        if (decision in ("ignore", "alert") or decision == "signed" and name in STORE_OWNERS.get(store, ())
-                or in_system_dir(proc) or proc.startswith(ADMIN_PREFIXES) and (decision == "signed" or proc.startswith(WIN_PREFIX))
+        local, temp = os.environ.get("LOCALAPPDATA", "").lower(), os.environ.get("TEMP", "").lower() + "\\"
+        if (decision in ("ignore", "alert")
+                or decision == "signed" and name in STORE_OWNERS.get(store, ()) and not proc.startswith(temp)
+                # Program Files is admin-only: unsigned tools there (Git's ls/cat/find) may read too. Script
+                # hosts (python/node in Program Files) never get here: they are handled above.
+                or in_system_dir(proc)
+                or proc.startswith(ADMIN_PREFIXES) and (proc.startswith("c:\\windows\\systemapps\\")
+                                                        or not scripted(self._starters(ev["pid"], ev["process"],
+                                                                        ev["time"].timestamp() if ev.get("time") else None),
+                                                         self.own_pid))
                 or store == "Roblox" and proc in {os.path.join(local, "fishstrap", "fishstrap.exe"),
                                                   os.path.join(local, "bloxstrap", "bloxstrap.exe")}):
             if self._once(("storelog", proc, store, datetime.date.today())):
                 log(f"Info: {ev['process']} liest {store} (erlaubt)")
             return
-        if self._once(("store", ev["pid"])):
+        if self._once(("store", ev["pid"]), 600):
             self._act(ev, f"liest echte Passwoerter/Cookies von {store}", live)
+
+    def _starters(self, pid, exe, at=None):
+        """Programs above pid. A helper like Git's cat is often gone before its read event arrives: then take the
+        starter from its Sysmon start event; unknown stays [None] (= suspicious, _act waits for the start event)."""
+        chain = process_origin(pid)[1]
+        info = None if chain else self._parent(pid, exe, at)  # at: stale same-program entry is no starter (B52-1)
+        if info:
+            ppid, pexe, start = info
+            chain = [pexe or None] + (process_origin(ppid)[1] if starter_alive(ppid, pexe, start) else [])
+        return chain or [None]
+
+    def _take_copies(self, cmd, cwd=None):
+        """The copy may finish after its start event: look a few times, put each finished copy into
+        quarantine (admins only), so the thief's second step - sending it out - finds nothing (G54-1)."""
+        failed = set()
+        for _ in range(20):
+            for f in staged_copies(cmd, cwd=cwd):
+                if quarantine_file(f, copy=True):
+                    self.report(f, "Abgezweigte Passwortdatenbank in Quarantaene verschoben", label="ABGEWEHRT")
+                    failed.discard(f)
+                else:  # the frozen writer may still hold it open: retry, judge at the end
+                    failed.add(f)
+            time.sleep(0.5)
+        for f in sorted(failed):
+            if os.path.exists(f):  # never silent: the copy stays (G58-2)
+                log(f"Kopie einer Passwortdatenbank nicht in Quarantaene verschiebbar: {f}")
+
+    def _parent(self, pid, exe, at=None):
+        """(parent pid, parent exe, start time) from pid's Sysmon start event, only if that event was really
+        about exe: a thief can get the PID of an older process, whose starter must not be blamed (G51-1).
+        at = time of the access: a start event more than 2 min older belongs to an earlier run of the same
+        program under this PID (its own start event is still on the way), not to the reader."""
+        e = self.parents.get(pid)
+        if e and os.path.normcase(e[2] or "") == os.path.normcase(exe or "") and (at is None or at - e[3] < 120):
+            return e[0], e[1], e[3]
+        return None
 
     def _ps_block(self, ev, xml_text, live):
         """PowerShell script block (4104): long scripts come in parts, check only when complete."""
@@ -2659,7 +4131,7 @@ class Watcher:
             return
         m = re.search(r"<Execution ProcessID=['\"](\d+)", xml_text)
         pid = int(m.group(1)) if m else 0
-        if not self._once(("ps", pid)):
+        if not self._once(("ps", pid), 600):
             return
         exe = ""
         if live and pid:
@@ -2696,11 +4168,26 @@ class Watcher:
         decision = classify(ev["process"], ev["pid"], self.own_pid)
         if decision == "ignore":
             return
-        if decision == "signed" and is_allowed(ev["process"]):  # only verified apps, never freezable ones
+        at = ev["time"].timestamp() if ev.get("time") else time.time()
+        info = self._parent(ev["pid"], ev["process"], at)
+        if (live and decision == "freeze" and SETTINGS["reaction"] != "warn" and info
+                and not same_program(ev["pid"], ev["process"])):
+            # esentutl/robocopy copy a store in 0.2 s, the event comes later: stop whoever started the copy
+            ppid, pexe, start = info
+            for _ in range(4):  # Git bash (MSYS) forks a shell per command: it ends together with the helper (G49-1)
+                up = None if not pexe or starter_alive(ppid, pexe, start) else self._parent(ppid, pexe)
+                if not up:
+                    break
+                ppid, pexe, start = up
+            if pexe and not windows_host(pexe) and starter_alive(ppid, pexe, start) and classify(pexe, ppid, self.own_pid) == "freeze":
+                if self._once(("parent-freeze", ev["pid"], ppid), ttl=60):  # one copy = several events: log it once
+                    log(f"Kopierprogramm {os.path.basename(ev['process'])} war schon beendet - Starter wird gestoppt: {pexe} (PID {ppid})")
+                ev.update(pid=ppid, process=pexe)
+        if decision in ("signed", "freeze") and can_allow(ev["process"]) and is_allowed(ev["process"]):  # exactly this file (hash)
             if self._once(("allowed", ev["process"].lower(), what), ttl=3600):
                 log(f"Info: {ev['process']} (PID {ev['pid']}) hat {ev['object']} {what} (immer erlaubt)")
             return
-        ev["allowable"] = decision == "signed" and live
+        ev["allowable"] = live and decision in ("signed", "freeze") and can_allow(ev["process"])
         now = datetime.datetime.now(datetime.timezone.utc)
         key = (ev["pid"], what)
         last = self.seen.get(key)
@@ -2711,12 +4198,19 @@ class Watcher:
             self.seen = {k: v for k, v in self.seen.items() if (now - v).total_seconds() < 60}
         if not live:
             action = "nachgemeldet (BaitGuard lief nicht)"
+        elif decision == "freeze" and SETTINGS["reaction"] != "warn" and not same_program(ev["pid"], ev["process"]):
+            action = "Programm war schon beendet"  # PID reused meanwhile: never hit an innocent program
+            if not self._parent(ev["pid"], ev["process"], at):  # its start event is still on the way: stop the starter then
+                self.gone[ev["pid"]] = (dict(ev), what, time.time())
+                if len(self.gone) > 200:
+                    self.gone.pop(next(iter(self.gone)))
         elif decision == "freeze" and SETTINGS["reaction"] == "warn":
             action = "nur gewarnt (Einstellung)"
         elif decision == "freeze" and SETTINGS["reaction"] == "kill":
             starters = droppers(ev["pid"], self.own_pid)  # before killing: afterwards the parent can no longer be read
-            DROPPERS[ev["pid"]] = [d for d, _ in starters]
             kill_tree(ev["pid"])
+            for d, _ in starters:
+                kill_tree(d)
             action = "BEENDET" + "".join(f" + Starter beendet: {os.path.basename(x)}" for _, x in starters)
             for exe in [ev["process"]] + [x for _, x in starters]:
                 threading.Thread(target=after_kill, args=(self, exe), daemon=True).start()
@@ -2734,17 +4228,14 @@ class Watcher:
                         action += f" + Starter eingefroren: {os.path.basename(exe)}"
                         log(f"Starter von PID {ev['pid']} mit eingefroren: {exe} (PID {d})")
                         threading.Thread(target=scan_offender, args=(self, d, exe), daemon=True).start()
-        elif os.path.basename(ev["process"].lower()) == "explorer.exe" and ev["mask"] & READ_DATA:
-            # Explorer itself does not read file contents -> probably injected code.
-            # Freezing would cripple the desktop; a restart throws the foreign code out.
-            threading.Thread(target=restart_explorer, args=(ev["pid"],), daemon=True).start()
-            action = "Explorer neu gestartet (Fremdcode entfernt)"
         elif decision == "signed":
             action = "nur gewarnt (verifizierte App)"
         else:
             action = "nur gewarnt (Systemprozess)"
         reaction = (now - ev["time"]).total_seconds() if live and ev["time"] else None
-        ev.update(what=what, action=action, reaction=reaction, frozen=action.startswith("EINGEFROREN"))
+        # kind picks the advice in the alert window (a real store or ransomware needs other advice than a bait)
+        ev.update(what=what, action=action, reaction=reaction, frozen=action.startswith("EINGEFROREN"),
+                  kind=alert_kind(what))
         log(f"{action}: {ev['process']} (PID {ev['pid']}) hat {ev['object']} {what}"
             + (f" - Reaktion {reaction:.2f} s" if reaction is not None else ""))
         self.q.put(ev)
@@ -2754,14 +4245,15 @@ class Watcher:
             except OSError:
                 pass
 
-    def report(self, obj, what, alarm=True):
-        """Message without a freezable process. alarm=False: info only (shield stays green)."""
+    def report(self, obj, what, alarm=True, kind="", process="", allowable=False, label="MANIPULATION"):
+        """Message without a freezable process. alarm=False: info only (shield stays green).
+        kind="scan": Defender already scans, the alert window says so instead of "click Scan PC"."""
         if not alarm and not SETTINGS["log_info"]:
             return
-        log(f"{'MANIPULATION' if alarm else 'INFO'}: {obj} {what}")
-        self.q.put({"object": obj, "what": what, "process": "", "pid": 0,
+        log(f"{label if alarm else 'INFO'}: {obj} {what}")  # label: MANIPULATION = attack on BaitGuard itself
+        self.q.put({"object": obj, "what": what, "process": process, "pid": 0,
                     "action": "Manipulation" if alarm else "Info", "reaction": None, "frozen": False,
-                    "alarm": alarm})
+                    "alarm": alarm, "kind": kind, "allowable": allowable})
 
 
 def own_audit_change(t):
@@ -2769,10 +4261,29 @@ def own_audit_change(t):
     return t is not None and any(-5 <= (t - c).total_seconds() <= 60 for c in OWN_AUDIT_CHANGES)
 
 
+def defender_places(path):
+    """Split only before the next "file:_", "regkey:_", "CmdLine:_" ...: "; " may be part of a file name, ":" never."""
+    return [re.sub(r"^[A-Za-z]+:_", "", x) for x in re.split(r"; (?=[A-Za-z]+:_)", path) if x]
+
+
+def first_place(path):
+    """Defender lists every file, task, service and registry key of a find: "file:_C:\\a.exe; regkey:_HKLM\\...".
+    The warning names the first one, the full list is in events.log. No count: "; " is not escaped, so a crafted
+    command line could fake the number."""
+    places = defender_places(path)
+    first = places[0] if places else "?"
+    more = len(places) > 1
+    if re.match(r"(?!file:_)[A-Za-z]+:_", path):  # free text such as CmdLine:_ may contain "; file:_": show it uncut
+        first = path.split(":_", 1)[1]
+        more = len(first) > 200
+        first = first[:200]
+    return first + "\n... weitere Stellen im Protokoll" * more
+
+
 def defender_problem(ev):
     """Defender event -> warning text, or None if harmless."""
     d, i = ev["data"], ev["id"]
-    threat, where = d.get("Threat Name") or "?", d.get("Path") or "?"
+    threat, where = d.get("Threat Name") or "?", first_place(d.get("Path") or "?")
     if i == 1116:
         return f"hat Schadsoftware gefunden: {threat} in {where}"
     if i in (1118, 1119):
@@ -2852,6 +4363,20 @@ def fw_blockable(exe):
     return os.path.basename((exe or "").lower()) not in SCRIPT_HOSTS
 
 
+def old_blocks():
+    """First start after an update from an older version: its blocks exist only as firewall rules. Blocks of
+    script hosts (python, powershell - older versions blocked them, so every script stayed offline) are lifted,
+    the rest gets a placeholder entry so "Lift internet blocks" shows again."""
+    r = powershell(f"(Get-NetFirewallRule -DisplayName '{FW_PREFIX}*' -ErrorAction SilentlyContinue).DisplayName",
+                   ("NetSecurity",), capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    for i, exe in enumerate(sorted({x[len(FW_PREFIX):] for x in r.stdout.splitlines() if x.startswith(FW_PREFIX)})):
+        if fw_blockable(exe):
+            FW_BLOCKED[-1 - i] = exe  # negative: never a real PID
+        else:
+            unblock_internet(exe)
+            log(f"Alte Internet-Sperre aufgehoben: {exe}")
+
+
 def block_internet(exe):
     """Windows Firewall rule: this program may no longer send or receive anything
     (if it did grab something, it does not get out). Stays even after 'Kill'."""
@@ -2875,20 +4400,6 @@ def unblock_internet(exe=None):
     else:
         powershell(f"Get-NetFirewallRule -DisplayName '{FW_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
                    ("NetSecurity",), capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-
-
-def restart_explorer(pid):
-    import psutil
-    try:
-        psutil.Process(pid).kill()
-    except psutil.Error as e:
-        log(f"Explorer-Neustart fehlgeschlagen: {e}")
-        return
-    time.sleep(4)  # Windows normally restarts Explorer by itself
-    if not any((p.info["name"] or "").lower() == "explorer.exe" for p in psutil.process_iter(["name"])):
-        # start without admin rights, otherwise the desktop would run with admin rights
-        subprocess.Popen([sysexe("runas.exe"), "/trustlevel:0x20000", os.path.join(os.environ["SystemRoot"], "explorer.exe")],
-                         creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def _tree(pid):
@@ -2951,7 +4462,8 @@ def freeze(pid):
 def resume_tree(pid):
     import psutil
     for d in DROPPERS.pop(pid, []):
-        resume_tree(d)
+        if d in FROZEN:  # frozen_watch drops dead PIDs: a reused PID is never touched
+            resume_tree(d)
     FROZEN.pop(pid, None)  # remove first, otherwise the watchdog takes the thaw for an attack
     try:
         p, kids = _tree(pid)
@@ -2967,7 +4479,8 @@ def resume_tree(pid):
 def kill_tree(pid):
     import psutil
     for d in DROPPERS.pop(pid, []):
-        kill_tree(d)
+        if d in FROZEN:  # frozen_watch drops dead PIDs: a reused PID is never killed
+            kill_tree(d)
     FROZEN.pop(pid, None)
     try:
         p, kids = _tree(pid)
@@ -2985,14 +4498,53 @@ def frozen_watch(watcher):
     process, it is killed immediately. New threads (e.g. injected from outside) are
     suspended here; 4x per second so they run only briefly. Costs only while something is frozen."""
     import psutil
+    path, saved = os.path.join(APP_DIR, "frozen.json"), None
+    bpath, bsaved = os.path.join(APP_DIR, "blocked.json"), None
+    old = load_json(path, {})
+    if not os.path.exists(bpath):
+        old_blocks()
+    for pid, exe in (load_json(bpath, {}) or {}).items():  # firewall rules survive a restart: keep "lift blocks"
+        try:
+            FW_BLOCKED.setdefault(int(pid), exe)
+        except (ValueError, TypeError):
+            pass
+    for pid, ctime in old.items() if isinstance(old, dict) else []:
+        try:  # frozen before a restart/update/crash: take them back, otherwise nobody can resume or end them
+            p = psutil.Process(int(pid))
+            if p.create_time() == ctime and p.status() == psutil.STATUS_STOPPED:
+                FROZEN[p.pid], FROZEN_THREADS[p.pid] = ctime, {t.id for t in p.threads()}
+                watcher.q.put({"object": p.exe(), "what": "ist seit dem letzten BaitGuard-Start noch eingefroren",
+                               "process": p.exe(), "pid": p.pid, "action": "EINGEFROREN", "reaction": None,
+                               "frozen": True, "alarm": True})
+        except (psutil.Error, ValueError, TypeError):
+            pass
+    tick = 0
     while not STOPPING.is_set():
         time.sleep(0.25)
+        tick += 1
+        if FROZEN != saved:
+            saved = dict(FROZEN)
+            try:
+                save_json(path, saved)
+            except OSError:
+                pass
+        if FW_BLOCKED != bsaved:
+            bsaved = dict(FW_BLOCKED)
+            try:
+                save_json(bpath, bsaved)
+            except OSError:
+                pass
         for pid, ctime in list(FROZEN.items()):
             try:
                 p = psutil.Process(pid)
                 if p.create_time() != ctime:
                     FROZEN.pop(pid, None)
-                elif p.status() != psutil.STATUS_STOPPED and pid in FROZEN and thawed(p, FROZEN_THREADS.get(pid, set())):
+                    continue
+                # p.status() and p.threads() take a snapshot of every process on the PC (~20 % of a core per
+                # frozen program at 4/s): every 0.25 s only the original threads, the full check every 2 s
+                original = FROZEN_THREADS.get(pid, set())
+                if (originals_resumed(pid, original) if tick % 8 else
+                        p.status() != psutil.STATUS_STOPPED and thawed(p, original)) and pid in FROZEN:
                     name = p.name()
                     kill_tree(pid)
                     watcher.report(f"{name} (PID {pid})", "wurde von aussen wieder aufgetaut - sofort beendet")
@@ -3000,6 +4552,28 @@ def frozen_watch(watcher):
                 FROZEN.pop(pid, None)
             except psutil.Error:
                 pass
+
+
+def originals_resumed(pid, tids):
+    """Cheap thaw check without a process snapshot: is one of the threads frozen back then running again?
+    It gets suspended again right here (SuspendThread), so it stops at once in any case."""
+    k32 = ctypes.windll.kernel32
+    resumed = False
+    for tid in tids:
+        h = k32.OpenThread(0x0802, False, tid)  # SUSPEND_RESUME + QUERY_LIMITED; 0 = thread has ended
+        if not h:
+            continue
+        try:
+            if k32.GetProcessIdOfThread(h) != pid:
+                continue  # thread ID reused by another program: never touch it
+            prev = k32.SuspendThread(h) & 0xFFFFFFFF
+            if prev == 0:
+                resumed = True
+            elif prev != 0xFFFFFFFF:
+                k32.ResumeThread(h)  # was suspended: put the counter back
+        finally:
+            k32.CloseHandle(h)
+    return resumed
 
 
 def thawed(p, original):
@@ -3012,7 +4586,7 @@ def thawed(p, original):
         if not h:
             continue
         try:
-            prev = k32.SuspendThread(h)
+            prev = k32.SuspendThread(h) & 0xFFFFFFFF  # DWORD: -1 on error
             if prev == 0 and t.id in original:
                 resumed = True  # was running again: someone thawed it
             elif prev not in (0, 0xFFFFFFFF):
@@ -3234,24 +4808,25 @@ def autostart_loop(watcher):
                 base = cur  # first run: remember the current state, report nothing
             else:
                 new = new_entries(base, cur)
+                base = cur  # removed entries leave the baseline: malware that re-adds its old entry is reported again
                 if new:
-                    base.update(new)
                     log("Neue Autostart-Eintraege: " + " | ".join(f"{k} = {v}" for k, v in new.items()))
                     # Games/drivers/updaters with a valid signature: log only. Alarm only for unsigned ones.
-                    bad = {k: v for k, v in new.items()
-                           if not trusted_target(command_target(v), system_slot(k, v))}
+                    own = os.path.normcase(OWN_EXE)  # own watch service (BaitGuard.exe is unsigned)
+                    bad = {k: v for k, v in new.items() if os.path.normcase(command_target(v)) != own
+                           and not trusted_target(command_target(v), system_slot(k, v)) and not (can_allow(command_target(v)) and is_allowed(command_target(v)))}  # A48-1: old list entries too
                     if bad:
-                        lines = [f"{k} = {v}" if v else k for k, v in list(bad.items())[:6]]
-                        more = f"\n... und {len(bad) - 6} weitere (siehe Protokoll)" if len(bad) > 6 else ""
-                        watcher.report("Autostart", "neu eingetragen (startet bei jedem PC-Start):\n"
-                                       + "\n".join(lines) + more + "\nNicht verifiziert. Hast du gerade nichts "
-                                       "installiert, ist das verdaechtig. Defender prueft die Dateien.")
+                        # heading = app name, one short sentence; command and key only in the log above
+                        names = [app_name(command_target(v), with_file=False) if v else k for k, v in bad.items()][:3]
+                        watcher.report(", ".join(names) + (f" +{len(bad) - 3}" if len(bad) > 3 else ""),
+                                       "hat sich in den Autostart eingetragen. Warst du das nicht, ist es verdaechtig.",
+                                       process=command_target(next(iter(bad.values()))),  # for "Speicherort oeffnen"
+                                       allowable=len(bad) == 1 and can_allow(command_target(next(iter(bad.values())))))
                     for k, v in new.items():
                         target = command_target(v)
                         if defender_scan(target):
                             watcher.report(target, f"(Autostart {k}) ist Schadsoftware - Defender hat sie entfernt")
-            with open(base_file, "w", encoding="utf-8") as f:
-                json.dump(base, f)
+            save_json(base_file, base)  # atomic: a power cut must not reset the baseline
         except Exception as e:
             log(f"Autostart-Pruefung fehlgeschlagen: {e!r}")
         if AUTOSTART_POKE.wait(30):  # woken: wait briefly until e.g. an installer has finished writing
@@ -3288,8 +4863,9 @@ def clipper_swap(old, new, seconds, user_input=True):
     using keyboard/mouse in between (up to 60 s)? Without input only a program can have copied;
     a thief who simply waits 2 s would otherwise go unnoticed."""
     kind = address_kind(old)
+    same = (lambda a, b: a.lower() == b.lower()) if kind == "Ethereum" else (lambda a, b: a == b)  # EIP-55 case
     if (kind and (seconds <= 1.5 or not user_input and seconds <= 60) and address_kind(new) == kind
-            and old.strip() != new.strip()):
+            and not same(old.strip(), new.strip())):
         return kind
     return None
 
@@ -3311,6 +4887,38 @@ def _clip_text():
         finally:
             win32clipboard.CloseClipboard()
     return None
+
+
+def shutting_down():
+    """Windows itself says this session ends (log off / shut down / restart)."""
+    return ctypes.windll.user32.GetSystemMetrics(0x2000) != 0  # SM_SHUTTINGDOWN
+
+
+def session_end_guard():
+    """Hidden top-level window: only those get WM_QUERYENDSESSION/WM_ENDSESSION. Without it BaitGuard held up
+    shutdown ~45 s, then the watch service took the end for a kill, restarted it and "repaired" the task while
+    Task Scheduler was already stopping -> false alarm at the next start. Other programs cannot fake this:
+    UIPI blocks their messages to the elevated BaitGuard, and SM_SHUTTINGDOWN must agree."""
+    import win32api, win32gui
+
+    def wndproc(hwnd, msg, wp, lp):
+        if msg == 0x0011:  # WM_QUERYENDSESSION: never block shutdown
+            return 1
+        if msg == 0x0016 and wp and shutting_down():  # WM_ENDSESSION, session really ends
+            STOPPING.set()
+            try:
+                mark_clean_exit("shutdown")  # watch service: no restart; next start: no kill alarm
+                log("Windows meldet ab oder faehrt herunter - BaitGuard beendet sich sauber")
+            except OSError:
+                pass
+            os._exit(0)
+        return win32gui.DefWindowProc(hwnd, msg, wp, lp)
+
+    wc = win32gui.WNDCLASS()
+    wc.lpfnWndProc, wc.lpszClassName, wc.hInstance = wndproc, "BaitGuardSessionEnd", win32api.GetModuleHandle(None)
+    win32gui.RegisterClass(wc)
+    win32gui.CreateWindow(wc.lpszClassName, "", 0, 0, 0, 0, 0, 0, 0, wc.hInstance, None)  # top-level, never shown
+    win32gui.PumpMessages()
 
 
 def clipboard_guard(watcher):
@@ -3351,11 +4959,9 @@ def clipboard_guard(watcher):
             what = (f"hat deine kopierte {kind}-Adresse gegen eine fremde ausgetauscht (Krypto-Dieb). "
                     "Zwischenablage geleert - kopiere die Adresse neu und pruefe sie")
             log(f"Zwischenablage: {kind} {last.strip()!r} -> {text.strip()!r}")
-            if pid:
-                watcher._act({"id": 0, "provider": "BaitGuard", "object": "Zwischenablage", "pid": pid,
-                              "process": exe, "mask": 0, "failed": False, "time": None, "data": {}}, what, True)
-            else:
-                watcher.report("Zwischenablage", what)
+            if exe:  # owner window can be set by anyone: a hint, not proof - never freeze/kill on it
+                log(f"Zwischenablage-Besitzer: {exe} (PID {pid})")
+            watcher.report("Zwischenablage", what)
             return
         last, last_t = text, now
 
@@ -3419,14 +5025,42 @@ def guard_pass(watcher, psutil):
     if psutil.win_service_get("EventLog").status() != "running":
         problems.append(("Windows-Ereignisprotokoll-Dienst", "laeuft nicht - BaitGuard ist blind", True))
     if watcher.broken:  # subscription to the event log broke: subscribe again, replay the gap
-        watcher.broken = False
         since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=CHECK_SECONDS * 2)
-        watcher.start()
+        try:
+            watcher.start()
+        except Exception:
+            for problem in problems:  # report what we know, then try again next pass (broken stays set)
+                watcher.report(*problem)
+            raise
+        watcher.broken = False
         watcher.replay_since(since)
         problems.append(("Ueberwachung", "war kurz unterbrochen - neu verbunden", False))
     if not task_exists():
         set_autostart(True)
         problems.append(("BaitGuard-Autostart", "war geloescht - wieder eingerichtet", True))
+    elif task_foreign(xml := task_xml()):
+        set_autostart(True)
+        problems.append(("BaitGuard-Autostart", "startete ein anderes Programm - repariert", True))
+    elif task_disabled(xml):
+        subprocess.run([sysexe("schtasks.exe"), "/change", "/tn", "BaitGuard", "/enable"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        problems.append(("BaitGuard-Autostart", "war ausgeschaltet - wieder eingeschaltet", True))
+    if os.path.exists(WATCH_FIXED):  # killed while the task was broken: the watch service repaired it
+        os.remove(WATCH_FIXED)
+        problems.append(("BaitGuard-Autostart", "war ausgeschaltet oder veraendert - vom Waechter repariert", True))
+    backup_task()
+    fixed = None if setup_announced() else ensure_watch_service()
+    # failures repeat every 15 s until fixed: report them once an hour, repairs every time
+    if fixed in ("broken", "nostart") and not watcher._once(("watch-service", fixed), ttl=3600):
+        fixed = None
+    elif fixed is None:  # healthy again: a new failure later is reported at once
+        for k in ("broken", "nostart"):
+            watcher.once.pop(("watch-service", k), None)
+    if fixed:
+        problems.append(("BaitGuard-Waechter", watch_fix_text(fixed), True))
+    if tamper_protection_off() and watcher._once(("tamper", datetime.date.today())):
+        problems.append(("Defender-Manipulationsschutz", "ist aus - Schadsoftware mit Admin-Rechten kann Defender "
+                         "abschalten. Einschalten: Windows-Sicherheit > Viren- und Bedrohungsschutz > Einstellungen", True))
     for name in check_foreign_edits((SETTINGS_FILE, ALLOWED)):
         problems.append((name, "wurde von aussen geaendert - zurueckgesetzt", True))
     if watcher.sysmon_sub:  # admin malware likes to stop/remove Sysmon: then process monitoring would be blind
@@ -3436,7 +5070,7 @@ def guard_pass(watcher, psutil):
         watcher.sysmon_alive = alive
     for problem in problems:
         watcher.report(*problem)
-    for extra in (audit_real_stores, lambda w: idle_full_scan(w, psutil)):
+    for extra in (audit_real_stores, audit_user_dirs, lambda w: idle_full_scan(w, psutil)):
         try:  # extra checks must not abort the self-check
             extra(watcher)
         except Exception as e:
@@ -3534,8 +5168,9 @@ def other_instance_running():
     import psutil
     me = os.getpid()
     exes = {os.path.normcase(sys.executable), os.path.normcase(OWN_EXE)}  # also: copy started from dist_new
+    svc = watch_service_pid()  # the watch service is the same exe, but no protection instance
     for p in psutil.process_iter(["exe", "pid", "create_time"]):
-        if p.info["pid"] != me and p.info["exe"] and os.path.normcase(p.info["exe"]) in exes:
+        if p.info["pid"] not in (me, svc) and p.info["exe"] and os.path.normcase(p.info["exe"]) in exes:
             if not getattr(sys, "frozen", False):
                 try:  # development mode: count only python processes with this script
                     if not any(a.endswith("baitguard.py") for a in p.cmdline()):
@@ -3546,7 +5181,8 @@ def other_instance_running():
             # Only in the finished build and only once the other process has run longer than HEARTBEAT_STALE
             # (otherwise the per-minute task would kill an instance that is just starting = flapping).
             if (getattr(sys, "frozen", False) and not heartbeat_fresh()
-                    and time.time() - (p.info["create_time"] or 0) > HEARTBEAT_STALE):
+                    and time.time() - (p.info["create_time"] or 0) > HEARTBEAT_STALE
+                    and not (time.sleep(30) or heartbeat_fresh())):  # just woke from sleep: give it one beat
                 try:
                     p.kill()
                     log(f"Haengende/angehaltene Instanz (PID {p.info['pid']}) ersetzt - Schutz uebernimmt diese Instanz")
@@ -3620,7 +5256,7 @@ def say(key):
     return MSG_TEXT.get(lang, MSG_TEXT["en"])[key]
 
 
-WEEKLY_HITS = ("EINGEFROREN", "BEENDET", "MANIPULATION", "nur gewarnt", "nachgemeldet", "Explorer neu gestartet")
+WEEKLY_HITS = ("EINGEFROREN", "BEENDET", "MANIPULATION", "ABGEWEHRT", "nur gewarnt", "nachgemeldet", "Explorer neu gestartet")
 
 
 def weekly_summary(lines, now):
@@ -3658,6 +5294,19 @@ def weekly_due(now):
 
 # ---------------------------------------------------------------- window without Windows title bar
 _KEEP = []  # callback functions must never be freed by the garbage collector (otherwise crash)
+def webview_errors_to_log():
+    """pywebview only logs a failed WebView2 start (then the window never loads, seen once: ready after 52 s).
+    Put its errors into events.log so the cause shows up."""
+    import logging
+
+    class ToLog(logging.Handler):
+        def emit(self, rec):
+            # first line only: an aborted load (E_ABORT on every restart) brings a whole .NET stack trace
+            log(f"Fenster (WebView2): {rec.getMessage().strip().splitlines()[0][:300] if rec.getMessage().strip() else ''}")
+    h = ToLog(logging.ERROR)
+    logging.getLogger("pywebview").addHandler(h)
+
+
 def _cloak(win, on):
     """DWM cloaking: the window exists and WebView2 draws, but it is not visible (no black flash)."""
     h = ctypes.c_void_p(win.native.Handle.ToInt64())
@@ -3694,6 +5343,13 @@ def park(win, on):
         log(f"Taskleisten-Knopf nicht umgeschaltet: {e!r}")
 
 
+def native_confirm(text):
+    """Yes/No as a real Windows dialog of this admin process. The window page runs in WebView2 as the normal user
+    (Medium integrity) and could be steered by injected code; UIPI stops normal programs from clicking in here."""
+    flags = 0x4 | 0x30 | 0x100 | 0x10000 | 0x40000  # YESNO, ICONWARNING, DEFBUTTON2 (No), SETFOREGROUND, TOPMOST
+    return ctypes.windll.user32.MessageBoxW(None, text, "BaitGuard", flags) == 6  # IDYES
+
+
 def pass_focus(win):
     """A cloaked window must not keep keyboard focus: hand it to the next visible window."""
     u = ctypes.WinDLL("user32")
@@ -3717,30 +5373,85 @@ def pass_focus(win):
             break
 
 
-def show_cloaked(win, fallback):
+def send_back(win):
+    """Window to the very bottom of the Z order without activating it, focus back to the app the user is in."""
+    u = ctypes.WinDLL("user32")
+    u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    u.SetWindowPos(win.native.Handle.ToInt64(), ctypes.c_void_p(1), 0, 0, 0, 0, 0x13)  # HWND_BOTTOM, NOMOVE|NOSIZE|NOACTIVATE
+    pass_focus(win)
+
+
+def list_only(action, open_windows):
+    """Alarm needs no window of its own: program already gone (nothing to decide) and a warning is open anyway.
+    Each window starts a browser view; 70 alarms in a few minutes burdened the graphics card next to a game."""
+    return action == "Programm war schon beendet" and open_windows > 0
+
+
+def show_inactive(win):
+    """win.show() without taking focus from the running game. pywebview's show() calls Activate() after Show(),
+    which WS_EX_NOACTIVATE does not stop: so only Show(), on the window thread. Raw ShowWindow is not enough,
+    WebView2 does not notice it and would stay empty."""
+    from System import Func, Type
+    f = win.native
+    h = ctypes.c_void_p(f.Handle.ToInt64())
+    u = ctypes.WinDLL("user32")
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    u.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+
+    def run():
+        ex = u.GetWindowLongPtrW(h, -20)  # GWL_EXSTYLE
+        u.SetWindowLongPtrW(h, -20, ex | 0x08000000)  # WS_EX_NOACTIVATE
+        try:
+            f.Show()
+        finally:
+            u.SetWindowLongPtrW(h, -20, ex)
+    f.Invoke(Func[Type](run))
+
+
+def show_cloaked(win, fallback, back=False):
     """Open a window (created with hidden=True) cloaked; bring_in shows it as soon as the content is drawn.
-    Hidden, WebView2 draws nothing; uncloaked it would be black for ~1 s. fallback: show at the latest then."""
+    Hidden, WebView2 draws nothing; uncloaked it would be black for ~1 s. fallback: show at the latest then.
+    back: open behind all other windows (alarm windows in test kits)."""
     def run():
         for _ in range(6000):  # cold start of the .exe (loading .NET) can take many seconds
-            if win.native is not None:
+            if win.native is not None or getattr(win, "bg_gone", False):
                 break
             time.sleep(0.01)
+        if win_gone(win):  # pushed out by newer alarms before it was even shown
+            return
         try:
             _cloak(win, True)
         except Exception as e:
             log(f"Fenster nicht getarnt: {e!r}")
-        try:
-            win.show()  # hidden, WebView2 never loads the page: without show() everything waits forever
+        try:  # hidden, WebView2 never loads the page: without showing it everything waits forever
+            try:
+                show_inactive(win)
+            except Exception:
+                win.show()  # an alarm that takes the focus beats no alarm
         except Exception as e:
             log(f"Fenster nicht gezeigt: {e!r}")
+        if back and not win_gone(win):
+            try:
+                send_back(win)
+            except Exception as e:
+                log(f"Fenster nicht nach hinten: {e!r}")
         time.sleep(fallback)
         bring_in(win)  # safety net: an alarm must appear even if the page never reports ready
     threading.Thread(target=run, daemon=True).start()
 
 
+def win_gone(win):
+    """Closed by BaitGuard (flag set before destroy) or form already disposed: never touch it again."""
+    try:
+        return getattr(win, "bg_gone", False) or (win.native is not None and win.native.IsDisposed)
+    except Exception:
+        return True
+
+
 def bring_in(win):
     try:
-        if win.native is not None:
+        if win.native is not None and not win_gone(win):
             _cloak(win, False)
     except Exception as e:
         log(f"Fenster nicht enttarnt: {e!r}")
@@ -4024,10 +5735,11 @@ def run_updater():
 
     def stop():
         try:
-            open(CLEAN_EXIT, "w").close()  # clean exit: no kill alarm at the next start
+            mark_clean_exit("update")  # clean exit: no kill alarm at the next start
             mark_updater()  # data folder writable by admins only: this way the watchdog knows the updater
         except OSError:
             pass
+        stop_watch_service()  # otherwise it restarts the old version at once and locks its files
         sh([sysexe("schtasks.exe"), "/change", "/tn", "BaitGuard", "/disable"])  # the watchdog task must not restart the old version
         sh([sysexe("schtasks.exe"), "/end", "/tn", "BaitGuard"])
         me = os.getpid()
@@ -4040,7 +5752,7 @@ def run_updater():
         time.sleep(2)
 
     def copy():
-        if sh([sysexe("robocopy.exe"), src, PROGRAM_DIR, "/MIR", "/R:3", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS"], 600) >= 8:
+        if sh([sysexe("robocopy.exe"), src, PROGRAM_DIR, "/MIR", "/XF", "unins*.*", "/XD", "sysmon", "/R:3", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS"], 600) >= 8:
             raise RuntimeError("robocopy")  # 0-7 = success (also: nothing to copy), 8 and up = error
 
     def monitoring():  # local only: Sysmon config and own hardening from the development folder
@@ -4053,6 +5765,7 @@ def run_updater():
             sh([sysexe("cmd.exe"), "/d", "/c", hard], 300)
 
     def start():
+        sc("start", WATCH_SERVICE)
         sh([sysexe("schtasks.exe"), "/change", "/tn", "BaitGuard", "/enable"])
         if sh([sysexe("schtasks.exe"), "/run", "/tn", "BaitGuard"]) != 0:  # task missing (e.g. after uninstall): start directly
             subprocess.Popen([os.path.join(PROGRAM_DIR, "BaitGuard.exe")], cwd=PROGRAM_DIR, close_fds=True,
@@ -4094,9 +5807,14 @@ def run_updater():
         except Exception as e:
             note(f"Update fehlgeschlagen: {e!r}")
             ui(f"step({cur[0]},'fail')")
+            try:
+                start()  # never leave the PC without protection: watchdog task on, whatever is in Program Files runs
+            except Exception as e2:
+                note(f"Update fehlgeschlagen: {e2!r}")
             # only BaitGuard's own step name (robocopy): other error texts come in English, details are in the log
             ui("fin(false,%s)" % json.dumps(f"{T[6]}: {e}" if isinstance(e, RuntimeError) and str(e) == "robocopy" else T[6]))
 
+    unlink_profile_junctions()
     webview.start(work, private_mode=True, storage_path=WEBVIEW_DIR + "-updater")  # runs while the old main window may still be open
 
 
@@ -4120,11 +5838,32 @@ def signal_show():
     return False
 
 
+def protect_own_process():
+    """Elevated processes are not safe from the same user by default (Terminate went through): own DACL."""
+    adv = ctypes.windll.advapi32
+    sd = ctypes.c_void_p()
+    # SY/BA: everything; WD: query limited info + synchronize (psutil, other_instance_running)
+    if adv.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x101000;;;WD)", 1,
+                                                                ctypes.byref(sd), None):
+        if not adv.SetKernelObjectSecurity(ctypes.c_void_p(-1), 4, sd):  # 4 = DACL_SECURITY_INFORMATION
+            log("Prozessschutz nicht gesetzt")
+        ctypes.windll.kernel32.LocalFree(sd)
+
+
 def run_gui():
+    global LAST_BEAT_BEFORE_START
+    try:
+        LAST_BEAT_BEFORE_START = os.path.getmtime(HEARTBEAT)  # before the first own tick
+    except OSError:
+        pass
     # WEBVIEW2_* variables live in HKCU (writable by every user) and could redirect the browser of the
     # ADMIN process to a foreign exe/debug interface. Remove them before loading.
     for _k in [k for k in os.environ if k.upper().startswith("WEBVIEW2_")]:
         del os.environ[_k]
+    try:
+        protect_own_process()
+    except OSError as e:
+        log(f"Prozessschutz nicht gesetzt: {e!r}")
 
     # only one instance (autostart + double click on the .bat would otherwise run twice)
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -4159,23 +5898,44 @@ def run_gui():
     watcher.update(state)
     for problem in problems:
         watcher.report(*problem)
+    # set rename auditing at once (not only at the first self-check): a big Documents folder can take a while
+    threading.Thread(target=lambda: audit_user_dirs(watcher), daemon=True).start()
     def autostart():
         try:
-            set_autostart(True)
+            # only after an update or when the task is not exactly ours: the PowerShell call can take a minute under load
+            if new_version or not task_ok(task_raw()):
+                set_autostart(True)
         except Exception as e:
             log(f"Autostart einrichten fehlgeschlagen: {e}")
+        try:
+            fixed = ensure_watch_service()
+            if fixed:  # e.g. disabled and both processes killed: the repair at start must be reported too
+                watcher.report("BaitGuard-Waechter", watch_fix_text(fixed))
+        except Exception as e:
+            log(f"Waechter-Dienst nicht eingerichtet: {e!r}")
+        try:
+            refresh_sysmon_config()
+        except Exception as e:
+            log(f"Sysmon-Regeln nicht aktualisiert: {e!r}")
     # PowerShell + ScheduledTasks module need 1-2 s: do not wait for them before the dashboard
     threading.Thread(target=autostart, daemon=True).start()
     watcher.start()
+    threading.Thread(target=flush_events, daemon=True).start()
     try:
         with open(LAST_SEEN) as f:
             since = datetime.datetime.strptime(f.read().strip(), "%Y-%m-%dT%H:%M:%S.%fZ")
         since = since.replace(tzinfo=datetime.timezone.utc)
+        # last_seen only moves with each self-check (15 s+); the heartbeat (20 s) of the old instance is the better
+        # time of death. It is read before this instance ticks for the first time.
+        died = max(since.timestamp(), LAST_BEAT_BEFORE_START or 0)
         # Last sign of life after PC start, but no clean exit -> someone killed BaitGuard
-        if not os.path.exists(CLEAN_EXIT) and since.timestamp() > psutil.boot_time():
-            watcher.report("BaitGuard", f"wurde um ca. {since.astimezone():%H:%M} Uhr unerwartet beendet "
-                                        "(abgemeldet? sonst hat es jemand abgeschossen)")
-        watcher.planned_stop = os.path.exists(CLEAN_EXIT)
+        if os.path.exists(CLEAN_EXIT) and not clean_exit_marked():
+            log("Sauber-beendet-Markierung gefaelscht: BaitGuard wurde abgeschossen - wird neu gestartet")
+        if not clean_exit_marked() and since.timestamp() > psutil.boot_time():
+            watcher.report("BaitGuard", f"wurde um ca. {datetime.datetime.fromtimestamp(died):%H:%M} Uhr unerwartet beendet "
+                                        "(abgemeldet? sonst hat es jemand abgeschossen)", kind="scan")
+            threading.Thread(target=defender_scan, daemon=True).start()  # whoever killed it: let Defender look
+        watcher.planned_stop = clean_exit_marked()
         watcher.replay_since(since)
     except (OSError, ValueError):
         pass  # first start: nothing to replay
@@ -4190,6 +5950,7 @@ def run_gui():
     threading.Thread(target=autostart_loop, args=(watcher,), daemon=True).start()
     threading.Thread(target=_safe_thread, args=(autostart_notify,), daemon=True).start()
     threading.Thread(target=clipboard_guard, args=(watcher,), daemon=True).start()
+    threading.Thread(target=session_end_guard, daemon=True).start()
     t_guard = time.time()
 
     def tr(t):
@@ -4223,6 +5984,7 @@ def run_gui():
         w = alert_wins.pop(aid, None)
         alerts.pop(aid, None)
         if w:
+            w.bg_gone = True  # its show/fit threads may still run: they check this before touching the form
             try:
                 w.destroy()
             except Exception:
@@ -4231,29 +5993,35 @@ def run_gui():
             set_alarm(False)
 
     def alert(row):
-        # at most 3 windows at once, the rest is in the list (otherwise a window flood)
-        if len(alert_wins) >= 3:
-            flags["unseen"] = True  # alarm without window: shield stays red until reset by hand
+        if list_only(row["action"], len(alert_wins)):
+            flags["unseen"] = True  # only in the list: shield stays red until reset by hand
             return
+        # at most 3 windows at once (otherwise a window flood): the newest replaces the oldest, all stay in the list
+        if len(alert_wins) >= 3:
+            flags["unseen"] = True  # an alarm lost its window: shield stays red until reset by hand
+            close_alert(next(iter(alert_wins)))
         aid = row["id"]
         alerts[aid] = row
         w = webview.create_window("BaitGuard - " + TRAY_TEXT[cur_lang()][5],
                                   html=page.replace("<script>", f"<script>window.BG_ALERT={aid};", 1),
-                                  js_api=None, width=520, height=400, on_top=True, resizable=False,
+                                  js_api=None, width=520, height=400, on_top=SETTINGS["alerts_on_top"] and not BETA, resizable=False,
                                   frameless=True, easy_drag=False, background_color="#070910", hidden=True)
         expose_api(w)
         alert_wins[aid] = w
-        show_cloaked(w, 4)
+        show_cloaked(w, 4, back=BETA)
         w.events.closed += lambda: close_alert(aid) if aid in alert_wins else None
 
     def fit_alert(aid, content_h):
         """Window height = content + title bar/frame (window size includes both), without scrollbar."""
         w = alert_wins.get(aid)
-        if not w or not w.native:
+        if not w or not w.native or win_gone(w):
             return
         f = w.native
-        chrome = (f.Height - f.ClientSize.Height) / (getattr(f, "_scale", 1) or 1)
-        w.resize(520, int(min(max(content_h + chrome, 240), 760)))
+        try:
+            chrome = (f.Height - f.ClientSize.Height) / (getattr(f, "_scale", 1) or 1)
+            w.resize(520, int(min(max(content_h + chrome, 240), 760)))
+        except Exception:
+            return  # closed in the meantime (alarm flood)
         time.sleep(0.15)  # let it repaint after resizing, otherwise ~0.1 s black
         bring_in(w)  # content is ready and fits: only now show it
 
@@ -4377,7 +6145,7 @@ def run_gui():
     def quit_app():
         STOPPING.set()
         try:
-            open(CLEAN_EXIT, "w").close()  # clean exit: no kill alarm at the next start
+            mark_clean_exit("quit")  # clean exit: no kill alarm at the next start
         except OSError:
             pass
         tray.stop()
@@ -4388,6 +6156,10 @@ def run_gui():
                 pass
 
     class Api:
+        def _sure(self, text):
+            """Actions that weaken the protection: confirm outside the page (see native_confirm)."""
+            return native_confirm(tr(text) + "\n\n" + tr("Nur bestätigen, wenn du das gerade selbst in BaitGuard angeklickt hast."))
+
         """Everything the window (JavaScript) may call. Values from the window count as untrusted."""
 
         def state(self, since=0):
@@ -4398,10 +6170,16 @@ def run_gui():
             return {"lang": cur_lang(), "baits": [x["path"] for x in load_state()], "sysmon": sysmon_on and watcher.sysmon_alive, "defender": defender_on, "version": VERSION,
                     "update": upd["tag"] if upd else "",
                     "alarm": flags["alarm"], "settings": dict(SETTINGS), "rows": [tr_row(r) for r in new],
-                    "frozen": list(FROZEN)}
+                    "frozen": list(FROZEN), "blocked": len(FW_BLOCKED)}
 
         def alert(self, aid):
             return tr_row(alerts[aid]) if aid in alerts else None
+
+        def reveal(self, aid):
+            """'Speicherort oeffnen': only the program path of this alert, never a path from the page."""
+            path = alerts[aid]["process"] if aid in alerts else ""
+            if os.path.isfile(path):
+                subprocess.Popen([os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "explorer.exe"), "/select,", path])
 
         def fit_alert(self, aid, h):
             if isinstance(aid, int) and isinstance(h, (int, float)) and not isinstance(h, bool):
@@ -4462,7 +6240,11 @@ def run_gui():
             return bait_change(lambda: move_bait(path, folder)) if folder else "cancel"
 
         def delete_bait(self, path):
-            return bait_change(lambda: delete_bait(path)) if isinstance(path, str) else "gone"
+            if not isinstance(path, str):
+                return "gone"
+            if not self._sure(f"Diesen Köder löschen?\n{path}"):
+                return "cancel"
+            return bait_change(lambda: delete_bait(path))
 
         def restore_baits(self):
             return bait_change(lambda: save_json(RETIRED, []) or "")
@@ -4471,6 +6253,12 @@ def run_gui():
             # only processes frozen by us: other PIDs could already belong to someone else
             if pid not in FROZEN:
                 return ""
+            try:
+                name = psutil.Process(pid).exe()
+            except psutil.Error:
+                name = f"PID {pid}"
+            if not self._sure(f"Eingefrorenes Programm fortsetzen? Es bekommt auch wieder Internet.\n{name}"):
+                return "cancel"
             try:
                 if pid in FW_BLOCKED:
                     unblock_internet(FW_BLOCKED.pop(pid))
@@ -4501,6 +6289,9 @@ def run_gui():
                     for q in load_json(QUARANTINE, []) if isinstance(q, dict) and q.get("id")]
 
         def restore(self, qid):
+            item = _quarantine_item(qid)
+            if item and not self._sure(f"Datei aus der Quarantäne zurückholen? Sie wurde als gefährlich eingestuft.\n{item.get('path', '')}"):
+                return "cancel"
             try:
                 return tr(restore_file(qid))
             except OSError as e:
@@ -4528,19 +6319,28 @@ def run_gui():
                 subprocess.Popen([sysexe("notepad.exe"), view])
 
         def reset_alarm(self):
-            set_alarm(False)
+            if not FROZEN:  # a frozen program still needs Resume or Kill: the shield stays red
+                set_alarm(False)
 
         def unblock_all(self):
+            if not self._sure("Alle Internet-Sperren aufheben?"):
+                return "cancel"
             unblock_internet()
             FW_BLOCKED.clear()
             log("Alle Internet-Sperren aufgehoben")
 
         def remove_all(self):
+            unins = os.path.join(PROGRAM_DIR, "unins000.exe")
+            if getattr(sys, "frozen", False) and os.path.isfile(unins):
+                subprocess.Popen([unins], close_fds=True)  # real uninstaller: also removes the Windows "Apps" entry
+                return
             uninstall_baits()
             quit_app()
 
         def delete_all_baits(self):
             """All baits gone, BaitGuard keeps running (other protections stay); restore via "Restore default baits"."""
+            if not self._sure("Alle Köder löschen?"):
+                return "cancel"
             def change():
                 errs = [delete_bait(x["path"]) for x in load_state()]
                 return next((e for e in errs if e and e != "gone"), "")
@@ -4554,6 +6354,8 @@ def run_gui():
                 return "cancel"
             if not path.lower().endswith(".exe") or not is_signed(path):
                 return "unsigned"
+            if not can_allow(path):  # A48-1: such an entry would never take effect, say so instead
+                return "noallow"
             try:
                 allow_program(path)
             except OSError as e:
@@ -4569,10 +6371,22 @@ def run_gui():
                 row = next((r for r in rows if r["id"] == rid and r["allowable"]), None)
             if not row:
                 return ""
+            if not can_allow(row["process"]):
+                return ""
+            if not self._sure(f"Dieses Programm immer erlauben? BaitGuard meldet es dann nicht mehr.\n{row['process']}"):
+                return "cancel"
             try:
-                allow_program(row["process"])  # path from our own list, never from the window
+                with GUARD_LOCK:
+                    allow_program(row["process"])  # path from our own list, never from the window
+                if row["pid"] in FROZEN:  # allowed now: let it run again, with internet
+                    if row["pid"] in FW_BLOCKED:
+                        unblock_internet(FW_BLOCKED.pop(row["pid"]))
+                    resume_tree(row["pid"])
+                    log(f"PID {row['pid']} nach Immer-erlauben fortgesetzt, Internet-Sperre aufgehoben")
             except OSError as e:
                 return str(e)
+            except psutil.Error as e:
+                return ps_error(e)
             log(f"Immer erlaubt: {row['process']}")
             return ""
 
@@ -4590,9 +6404,15 @@ def run_gui():
 
         def save_settings(self, data):
             old = dict(SETTINGS)
-            load_settings({**SETTINGS, **data} if isinstance(data, dict) else SETTINGS)  # checks types/values
+            new = parse_settings({**old, **data} if isinstance(data, dict) else old)  # checks types/values
+            # live settings change only after "Yes": while the question is open, the protection stays as it was
+            if weakens(old, new) and not self._sure("Schutzfunktionen ausschalten oder auf „Nur warnen“ stellen?"):
+                return "cancel"
+            SETTINGS.clear()
+            SETTINGS.update(new)
             try:
-                save_json(SETTINGS_FILE, SETTINGS)
+                with GUARD_LOCK:
+                    save_json(SETTINGS_FILE, SETTINGS)
             except OSError as e:
                 SETTINGS.clear()
                 SETTINGS.update(old)
@@ -4636,18 +6456,24 @@ def run_gui():
                 with lock:
                     flags["seq"] += 1
                     row = {"id": flags["seq"], "time": datetime.datetime.now().strftime("%H:%M:%S"),
-                           "prog": os.path.basename(ev["process"]) or "-", "process": ev["process"],
+                           "prog": (app_name(ev["process"]) if package_dir(ev["process"]) else os.path.basename(ev["process"])) or "-",
+                           "process": ev["process"],
+                           # "von welcher App kommt das": the program that started it
+                           "parent_app": app_name((process_origin(ev["pid"])[1] or [""])[0]) if ev["pid"] else "",
                            "pid": ev["pid"] or 0, "obj": os.path.basename(ev["object"]) or ev["object"],
                            "object": ev["object"], "what": ev["what"], "action": ev["action"],
                            "reaction": ev["reaction"], "frozen": ev["frozen"], "alarm": is_alarm,
-                           "allowable": bool(ev.get("allowable"))}
+                           "allowable": bool(ev.get("allowable")), "kind": ev.get("kind", "")}
                     rows.append(row)
                     del rows[:-500]  # do not grow forever
                 quiet = ev.get("popup") or (is_alarm and not ev["frozen"] and row["action"] in TOAST_ACTIONS)
-                if quiet:
-                    notify(row)
-                elif is_alarm:  # infos only into the list, no window
-                    alert(row)
+                try:
+                    if quiet:
+                        notify(row)
+                    elif is_alarm:  # infos only into the list, no window
+                        alert(row)
+                except Exception as e:  # the row is in the list anyway; the next alarm must still get a window
+                    log(f"Meldefenster fehlgeschlagen: {e!r}")
             if GITHUB_REPO and time.time() - flags.get("upd_checked", 0) >= 86400:
                 flags["upd_checked"] = time.time()
                 threading.Thread(target=check_update, daemon=True).start()
@@ -4695,6 +6521,7 @@ def run_gui():
         threading.Thread(target=_safe_thread, args=(settle,), daemon=True).start()
         return False  # close = only hide, protection keeps running
 
+    webview_errors_to_log()
     main = webview.create_window("BaitGuard", html=page, js_api=None, width=1080, height=700, min_size=(900, 560),
                                  hidden=True, frameless=True, easy_drag=False, background_color="#070910")
     expose_api(main)
@@ -4731,24 +6558,17 @@ def run_gui():
         """At startup paint once cloaked (invisible, without focus, without taskbar button) in its place:
         otherwise the dashboard loads in front of the user's eyes on the very first open."""
         try:
-            main.events.loaded.wait(30)
+            if not main.events.loaded.wait(15):
+                # page never loaded: every further window call would wait another 20 s for nothing
+                log("Fenster laedt nicht (WebView2) - Schutz laeuft trotzdem")
+                if not main.events.shown.is_set():  # window thread itself stuck, not only WebView2
+                    log("Fenster wurde gar nicht erstellt")
+                return
             f = main.native
             _cloak(main, True)
             u = ctypes.windll.user32
             main.move((u.GetSystemMetrics(0) - f.Width) // 2, (u.GetSystemMetrics(1) - f.Height) // 2)
-            # WinForms show() (raw ShowWindow is not noticed by WebView2: it would stay empty), but without taking focus
-            # from the running game: as long as WS_EX_NOACTIVATE is set, Windows does not activate the window
-            h = ctypes.c_void_p(f.Handle.ToInt64())
-            gwl = ctypes.WinDLL("user32")
-            gwl.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-            gwl.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            gwl.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-            ex = gwl.GetWindowLongPtrW(h, -20)  # GWL_EXSTYLE
-            gwl.SetWindowLongPtrW(h, -20, ex | 0x08000000)  # WS_EX_NOACTIVATE
-            try:
-                main.show()
-            finally:
-                gwl.SetWindowLongPtrW(h, -20, ex)
+            show_inactive(main)
             park(main, True)  # only after showing: Windows recreates the taskbar button when showing
             parked["on"] = True
             main.evaluate_js("window.__painted = 0; requestAnimationFrame(() => requestAnimationFrame(() => { window.__painted = 1; }))")
@@ -4766,7 +6586,7 @@ def run_gui():
             log(f"Startzeit: Schutz aktiv nach {t_guard - t0:.1f} s, Dashboard bereit nach {time.time() - t0:.1f} s")
 
     # window lives hidden in the tray (arrow ^ bottom right)
-    tray = make_tray(show_main, lambda: set_alarm(False), quit_app)
+    tray = make_tray(show_main, lambda: FROZEN or set_alarm(False), quit_app)  # frozen program: shield stays red
     tray.run_detached()
     log(f"Gestartet, {len(state)} Koeder")
     threading.Thread(target=pump, daemon=True).start()
@@ -4782,7 +6602,25 @@ def run_gui():
                 warm_done.wait(60)  # first start: otherwise the warm-up pushes the window away again afterwards
                 show_main()
     threading.Thread(target=_safe_thread, args=(show_requests,), daemon=True).start()
-    webview.start(private_mode=True, storage_path=WEBVIEW_DIR)  # admin-only profile: the user %TEMP% would allow junction tricks
+    unlink_profile_junctions()
+    kill_orphan_webviews()
+    webview.start(private_mode=True, storage_path=WEBVIEW_DIR)
+
+
+def kill_orphan_webviews():
+    """A killed BaitGuard leaves its WebView2 processes behind for a few seconds. They lock the profile folder,
+    and the new window then does not load at all (seen when BaitGuard was killed again and again)."""
+    import psutil
+    own, upd = os.path.normcase(WEBVIEW_DIR) + "\\", os.path.normcase(WEBVIEW_DIR + "-updater")
+    for p in psutil.process_iter(["name"]):
+        if (p.info["name"] or "").lower() != "msedgewebview2.exe":
+            continue
+        try:
+            cmd = os.path.normcase(" ".join(p.cmdline()))
+            if own in cmd and upd not in cmd:
+                p.kill()
+        except psutil.Error:
+            pass
 
 
 def shield_icon(alarm):
@@ -4845,7 +6683,7 @@ def make_tray(on_open, on_reset, on_quit):
 I18N_SKIP = {  # definitions whose German texts are never shown as BaitGuard text
     "FAKE_PASSWORDS", "BAIT_KINDS", "bait_specs",  # bait contents/names: decoys stay as they are
     "EN", "EVENT_KEYS", "EVENT_TEXT", "MORE_TEXT", "MSG_TEXT", "TRAY_TEXT", "UPDATER_TEXT", "UPDATER_BTN", "UPDATER_HTML",
-    "WEEKLY_HITS", "TOAST_ACTIONS",  # matched against the German log, never shown
+    "WEEKLY_HITS", "TOAST_ACTIONS", "alert_kind",  # matched against the German log, never shown
     "FW_PREFIX",  # firewall rule name: renaming would orphan existing rules
     "I18N_SKIP", "GERMAN_WORDS", "I18N_SHARED", "FALSE_FRIENDS", "ENGLISH_WORDS", "i18n_selftest", "selftest"}
 GERMAN_WORDS = {"und", "nicht", "wurde", "ist", "hat", "fuer", "ueber", "beim", "vom", "aus", "mit", "kein", "keine",
@@ -4938,6 +6776,28 @@ def i18n_selftest():
 def selftest():
     i18n_selftest()
     globals()["LOG"] =os.path.join(os.environ.get("TEMP", "."), "baitguard_selftest.log")  # test entries never into the real log
+    # B53-1: log lines from parallel threads must all arrive
+    try:
+        os.remove(globals()["LOG"])
+    except OSError:
+        pass
+    ts = [threading.Thread(target=lambda: [log(f"t {i}") for i in range(200)]) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join(60) for t in ts]
+    with open(globals()["LOG"], encoding="utf-8") as f:
+        assert sum(1 for _ in f) == 1600, "log lines lost"
+    # A54-1: log_summary holds the mutex and calls log() while another thread logs: no 2 s lock-order stall
+    def holder():
+        with log_mutex():
+            time.sleep(0.3)
+            log("summary")
+    t0 = time.time()
+    th = threading.Thread(target=holder)
+    th.start()
+    time.sleep(0.1)
+    log("other")
+    th.join(10)
+    assert time.time() - t0 < 1.5, "lock order stall %.1f s" % (time.time() - t0)
     load_settings({"reaction": "boom", "full_scan_days": 99, "block_internet": "ja", "guard_dns": False, "x": 1})
     assert SETTINGS["reaction"] == "freeze" and SETTINGS["full_scan_days"] == 30  # broken values -> default
     assert SETTINGS["block_internet"] is True and SETTINGS["guard_dns"] is False and "x" not in SETTINGS
@@ -5011,6 +6871,33 @@ def selftest():
     assert ransom_hit("C:\\Users\\x\\OneDrive\\Bilder\\Urlaub.jpg", 26)
     assert not ransom_hit("C:\\Users\\x\\Documents\\neu.docx", 11)  # normal save
     assert not ransom_hit("C:\\Users\\x\\Desktop\\film.mp4.crdownload", 11)  # browser download
+    _rt = tempfile.mkdtemp()
+    try:
+        _roots = [os.path.normcase(_rt) + "\\"]
+        for _old, _new, _want in (("a.docx", "a.docx.locked", True), ("b.xlsx", "b.encrypted", True),
+                                  ("c.docx", "c.pdf", False), ("d.docx", None, False), ("e.docx", "e.docx.crdownload", False)):
+            _o = os.path.join(_rt, _old)
+            open(_o, "w").close()
+            if _new:
+                os.rename(_o, os.path.join(_rt, _new))
+            else:
+                os.remove(_o)
+            assert rename_hit(_o, _roots) == _want, (_old, _new)
+        open(os.path.join(_rt, "f.docx"), "w").close()
+        assert not rename_hit(os.path.join(_rt, "f.docx"), _roots)  # still there (Word save)
+        for _keep in ("report.xml", "report.pdf.xmp", "report.json"):  # sidecar stays when the document is deleted
+            open(os.path.join(_rt, _keep), "w").close()
+        assert not rename_hit(os.path.join(_rt, "report.pdf"), _roots)
+        assert known_ext(".xml") and known_ext(".md") and not known_ext(".locked") and not known_ext(".encrypted")
+        open(os.path.join(_rt, "g.docx.webp"), "w").close()  # ransom ending that is also a known type
+        assert rename_hit(os.path.join(_rt, "g.docx"), _roots)
+        open(os.path.join(_rt, "i.docx.zip"), "w").close()  # appended archive/document ending
+        assert rename_hit(os.path.join(_rt, "i.docx"), _roots)
+        open(os.path.join(_rt, "h.webp"), "w").close()  # converted copy next to deleted original
+        assert not rename_hit(os.path.join(_rt, "h.docx"), _roots)
+        assert not rename_hit("C:\\Elsewhere\\a.docx", _roots)
+    finally:
+        shutil.rmtree(_rt, ignore_errors=True)
     assert not ransom_hit("C:\\Users\\x\\AppData\\Local\\Temp\\a.docx.x", 11)  # not a user folder
     assert not ransom_hit("C:\\Users\\x\\Documents\\a.zip.7z", 11)  # archive in archive
     _rw = Watcher(queue.Queue())
@@ -5038,6 +6925,10 @@ def selftest():
     with open(_bad, "wb") as f:
         f.write(b"MZ boese " + os.urandom(8))
     assert quarantine_ok(_bad)
+    # "Immer erlauben" only for real program files, never script hosts, Windows programs or BaitGuard
+    assert can_allow(_bad) and not can_allow(_bad + ".txt") and not can_allow(OWN_EXE)
+    assert not can_allow(os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "esentutl.exe"))
+    assert not can_allow(sys.executable)  # python.exe
     _dest = quarantine_file(_bad)
     assert _dest and not os.path.exists(_bad) and os.path.isfile(_dest)
     _qid = os.path.basename(_dest).split(".")[0]
@@ -5116,8 +7007,14 @@ def selftest():
     # Launcher (dropper) is found, frozen and resumed along; the chain ends at our own process
     drop = subprocess.Popen([sys.executable, "-c", "import subprocess,sys,time;"
                              "subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);time.sleep(30)"])
-    time.sleep(1.5)
-    dk = psutil.Process(drop.pid).children(recursive=True)[-1]
+    def until(fn, t=20):
+        end = time.time() + t
+        while time.time() < end:
+            if r := fn():
+                return r
+            time.sleep(0.1)
+        raise AssertionError(fn)
+    dk = until(lambda: psutil.Process(drop.pid).children(recursive=True))[-1]
     chain = [d for d, _ in droppers(dk.pid, os.getpid())]
     assert drop.pid in chain and os.getpid() not in chain, chain
     assert freeze(dk.pid) == "EINGEFROREN" and all(freeze(d) == "EINGEFROREN" for d in chain)
@@ -5129,16 +7026,14 @@ def selftest():
     parent = subprocess.Popen([sys.executable, "-c", "import subprocess,sys,time;"
                                "subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
                                "time.sleep(30)"])
-    time.sleep(1.5)
     pp = psutil.Process(parent.pid)
-    kid = pp.children()[0]
+    kid = until(pp.children)[0]
     assert freeze(parent.pid) == "EINGEFROREN"
     assert pp.status() == psutil.STATUS_STOPPED and kid.status() == psutil.STATUS_STOPPED
     w = Watcher(queue.Queue())
     threading.Thread(target=frozen_watch, args=(w,), daemon=True).start()
     pp.resume()  # "malware helper" thaws
-    time.sleep(2.5)
-    assert not pp.is_running() and not kid.is_running(), "thawed process not ended"
+    until(lambda: not pp.is_running() and not kid.is_running())  # thawed process must be ended
     assert "aufgetaut" in w.q.get_nowait()["what"]
     head = ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><EventID>4663</EventID>'
             '<TimeCreated SystemTime="2026-12-01T21:58:16.1234567Z"/></System><EventData>')
@@ -5162,6 +7057,14 @@ def selftest():
     specs = bait_specs("A", "L", "C:\\Users\\x\\OneDrive\\Desktop")
     assert len(specs) == 12 and all(root for _, root, _ in specs), "OneDrive-Desktop muss ausgelassen werden"
     assert len(bait_specs("A", "L", "C:\\Users\\x\\Desktop")) == 15
+    real_protected = globals()["is_protected"]  # bait list lost: take back our locked file, never a user's own one
+    try:
+        for ours in (True, False):
+            globals()["is_protected"] = lambda p, d: ours
+            assert lost_bait(__file__ if os.path.isfile(__file__) else sys.executable, None) is ours
+        assert not lost_bait("Z:\\gibt\\es\\nicht.txt", None)
+    finally:
+        globals()["is_protected"] = real_protected
     assert len(bait_specs("A", "L", "C:\\Users\\x\\Desktop", "C:\\Users\\x\\Documents")) == 17
     assert len(bait_specs("A", "L", "D", "C:\\Users\\x\\OneDrive\\Dokumente")) == 15, "OneDrive-Dokumente auslassen"
     assert [os.path.basename(p)[0] for p, _, _ in bait_specs("A", "L", None, "Doc") if p.startswith("Doc")] == ["!", "!"]
@@ -5183,9 +7086,128 @@ def selftest():
         f.write(b"x" * 100)
     assert not w.is_bait(other) and not w.is_bait("")
     shutil.rmtree(d)
+    assert same_program(os.getpid(), sys.executable) and not same_program(os.getpid(), "C:/x/other.exe")
+    assert classify(os.path.join(SYSTEM32, "dllhost.exe"), 1234, 1) == "alert"
+    assert classify(os.path.join(SYSTEM32, "esentutl.exe"), 1234, 1) == "freeze"
+    assert clipper_swap("0x" + "ab" * 20, "0x" + "AB" * 20, 0.5) is None  # EIP-55 checksum case only
+    ticks, starts, alive = iter([False] * 6 + [True]), [], iter([True, False, False, False, True, False])
+    watch_loop(lambda t: next(ticks), lambda: next(alive), lambda: starts.append(1))
+    assert len(starts) == 2  # killed: one start while it comes up, killed again after it was up: at once again
+    fake = os.path.join(tempfile.mkdtemp(), "chrome.exe")  # signed python.exe renamed: still a script host
+    shutil.copy(sys.executable, fake)
+    assert original_name(sys.executable) == "python.exe" and script_host(fake) and classify(fake, 1234, 1) == "freeze"
+    assert len(machine_roots()) > 20 and task_foreign("") is False
+    _ORIG[(fake.lower(), os.path.getmtime(fake))] = "msedge.exe"  # renamed browser: no borrowed trust
+    assert renamed_known(fake) and classify(fake, 1234, 1) == "freeze" and script_host("C:/x/robocopy.exe")
+    assert script_host("C:/Program Files/Git/usr/bin/perl.exe") and script_host("C:/Program Files/Git/bin/bash.exe")  # G49-1
+    assert scripted(["C:/Program Files/Git/bin/bash.exe"]) and scripted([fake]) and not scripted([""]) and scripted([None])
+    assert not scripted([os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "explorer.exe")]) and not scripted([])
+    assert task_disabled("<Settings><Enabled>false</Enabled></Settings>") and not task_disabled("<Settings></Settings>")
+    assert not task_ok("") and not task_ok("<Settings><Enabled>false</Enabled></Settings>")
+    own = "C:\\Program Files\\BaitGuard\\BaitGuard.exe"
+    ok_xml = f"<Actions><Exec><Command>{own}</Command></Exec></Actions>"
+    assert task_runs_only(ok_xml, own) and task_runs_only(ok_xml.replace(own, f'"{own}"'), own)
+    assert not task_runs_only(ok_xml.replace(own, f"C:\\evil.exe {own}"), own)  # own path only as text
+    assert not task_runs_only(ok_xml.replace("</Exec>", f"</Exec><Exec><Command>C:\\evil.exe</Command></Exec>"), own)
+    assert not task_runs_only(ok_xml.replace("</Command>", "</Command><Arguments>-x</Arguments>"), own)
+    es, rc = "C:\\Windows\\System32\\esentutl.exe", "C:\\Windows\\System32\\robocopy.exe"
+    assert copy_store_match(es, 'esentutl /y "C:\\U\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data" /d x')
+    assert copy_store_match(rc, 'robocopy "C:\\U\\AppData\\Roaming\\Telegram Desktop\\tdata" C:\\t /e')
+    assert not copy_store_match(es, "esentutl /y C:\\data\\db.edb /d x")
+    assert not any(k.upper().startswith("WEBVIEW2_") for k in os.environ)  # stripped at import
+    d = dict(DEFAULT_SETTINGS)
+    assert list_only("Programm war schon beendet", 1) and not list_only("Programm war schon beendet", 0)
+    assert not list_only("EINGEFROREN", 2) and not list_only("Einfrieren fehlgeschlagen: x", 2)  # needs a decision
+    assert not weakens(d, d) and not weakens(d, {**d, "alerts_on_top": False, "log_info": False})
+    assert weakens(d, {**d, "guard_stores": False}) and weakens(d, {**d, "reaction": "warn"})
+    assert not weakens({**d, "guard_dns": False}, d) and not weakens(d, {**d, "reaction": "kill"})
+    assert weakens({**d, "full_scan_days": 7}, d) and not weakens(d, {**d, "full_scan_days": 7})
+    good = ("<Triggers><LogonTrigger><UserId>u</UserId></LogonTrigger><TimeTrigger><StartBoundary>x</StartBoundary>"
+            "<Repetition><Interval>PT1M</Interval><StopAtDurationEnd>true</StopAtDurationEnd></Repetition></TimeTrigger>"
+            "</Triggers><Principals><Principal><RunLevel>HighestAvailable</RunLevel></Principal></Principals>")
+    assert task_triggers_ok(good)
+    for bad in (good.replace("<LogonTrigger><UserId>u</UserId></LogonTrigger>", ""),
+                good.replace("PT1M", "PT720H"), good.replace("HighestAvailable", "LeastPrivilege"),
+                good.replace("<UserId>u</UserId>", "<Enabled>false</Enabled>"),
+                good.replace("<StartBoundary>x</StartBoundary>", "<StartBoundary>x</StartBoundary><EndBoundary>y</EndBoundary>"),
+                good.replace("<Interval>PT1M</Interval>", "<Interval>PT1M</Interval><Duration>PT5M</Duration>")):
+        assert not task_triggers_ok(bad), bad
+    class _W:
+        native = None
+    _w = _W()
+    assert not win_gone(_w)
+    _w.bg_gone = True
+    assert win_gone(_w)
+    assert parse_settings({"guard_stores": "no", "reaction": "x", "evil": 1}) == DEFAULT_SETTINGS
+    d = os.path.join(tempfile.mkdtemp(), "User Data", "Profile 1")  # real short names come from the disk
+    os.makedirs(d)
+    open(os.path.join(d, "Login Data"), "w").close()
+    buf = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(os.path.join(d, "Login Data"), buf, 1024)
+    if "~" in buf.value:  # 8.3 names can be switched off per drive
+        assert copy_store_match(es, f"esentutl /y {buf.value} /d x") and "User Data" in long_paths(f"x {buf.value} /d")
+    assert long_paths("C:\\NOPE~1\\X~2 /d y") == "C:\\NOPE~1\\X~2 /d y"  # missing path: unchanged
+    j = os.path.join(os.path.dirname(os.path.dirname(d)), "j")
+    subprocess.run(["cmd", "/c", "mklink", "/J", j, d], capture_output=True)
+    remove_tree(j)
+    assert not os.path.lexists(j) and os.path.exists(os.path.join(d, "Login Data"))  # link gone, target kept
+    assert not copy_store_match("C:\\x\\notepad.exe", "notepad Login Data")
+    git_cp = "C:\\Program Files\\Git\\usr\\bin\\cp.exe"  # G54-1
+    sd = tempfile.mkdtemp(prefix="bg_stage_")
+    try:
+        store = os.path.join(sd, "User Data", "Default", "Login Data")
+        os.makedirs(os.path.dirname(store))
+        open(store, "wb").write(b"SQLite format 3\0" + b"x" * 100)
+        shutil.copy(store, os.path.join(sd, "out.bin"))
+        open(os.path.join(sd, "other.txt"), "wb").write(b"y" * 116)  # same size, not the copy target
+        open(os.path.join(sd, "foreign.pdf"), "wb").write(b"z" * 116)  # Q55-1: same size, fresh, named, other content
+        os.makedirs(os.path.join(sd, "dir"))
+        shutil.copy(store, os.path.join(sd, "dir", "Login Data"))
+        fwd = store.replace("\\", "/")
+        assert staged_copies(f'cp "{fwd}" "{sd}\\out.bin"') == [os.path.join(sd, "out.bin")]
+        assert staged_copies(f'cp "{store}" "{sd}\\dir"') == [os.path.join(sd, "dir", "Login Data")]
+        os.utime(os.path.join(sd, "out.bin"), (0, 0))  # G64-1: backdated copy is still the stolen store
+        assert staged_copies(f'cp "{store}" "{sd}\\out.bin"') == [os.path.join(sd, "out.bin")]
+        assert staged_copies(f'cp "{sd}\\other.txt" "{sd}\\out.bin"') == []  # no store named
+        assert staged_copies(f'cp "{store}" "{sd}\\a.bin" "{sd}\\foreign.pdf"') == []  # Q55-1
+        # G56-1: unquoted target followed by an option, relative target, MSYS /c/ form
+        assert staged_copies(f'cp "{store}" {sd}\\out.bin -v') == [os.path.join(sd, "out.bin")]
+        assert staged_copies(f'cp "{store}" out.bin', cwd=sd) == [os.path.join(sd, "out.bin")]
+        msys = "/" + sd[0].lower() + sd[2:].replace("\\", "/") + "/out.bin"
+        assert staged_copies(f'cp "{fwd}" {msys}') == [os.path.join(sd, "out.bin")], msys
+        png, enc = os.path.join(sd, "a.png"), os.path.join(sd, "b.png")  # G57-2/G58-3/B58-1
+        open(png, "wb").write(b"\x89PNG\r\n" + b"x" * 100)
+        open(enc, "wb").write(os.urandom(200).replace(b"\x89", b"\x00"))
+        assert ransom_score([(0, png, 26)] * 100) < RANSOM_LIMIT and ransom_score([(0, enc, 26)] * 15) == 15
+        assert ransom_score([(0, png + ".gone", 26), (0, store, 11)]) == 2
+        assert quarantine_ok(png, copy=True) and not quarantine_ok(os.path.join(sd, "python.exe"))  # G58-2 (missing file)
+        # G57-1: .exe target, --target-directory=, dd of=, MSYS /tmp and Git-root paths
+        for name, cmd in (("o.exe", f'cp "{store}" {sd}\\o.exe'), ("Login Data", f'cp --target-directory={sd} "{store}"'),
+                          ("o.dd", f'dd if="{store}" of={sd}\\o.dd')):
+            shutil.copyfile(store, os.path.join(sd, name))
+            assert staged_copies(cmd) == [os.path.join(sd, name)], cmd
+        # G58-4: shell redirects, bash quoting and cmd /c type
+        for name, cmd in (("r1.bin", f"bash -c 'cat \"{fwd}\" > {sd}\\r1.bin'"),
+                          ("r2.bin", f'cmd /c type "{store}" >"{sd}\\r2.bin"'), ("r3.bin", f'cmd /c type "{store}">>r3.bin'),
+                          ("r4.bin", f"bash -c 'cat \"{fwd}\" | tee r4.bin >/dev/null'"),
+                          ("r5.bin", f"powershell -c \"Copy-Item '{store}' r5.bin\""),
+                          ("r6.bin", f"powershell -c \"[IO.File]::Copy('{store}','{sd}\\r6.bin')\"")):
+            shutil.copyfile(store, os.path.join(sd, name))
+            os.utime(os.path.join(sd, name), (time.time() - 9999,) * 2)  # like CopyFile: old mtime, new creation time
+            assert staged_copies(cmd, cwd=sd) == [os.path.join(sd, name)], cmd
+        assert shell_redirect("C:\\Windows\\System32\\cmd.exe") and not shell_redirect("C:\\x\\cp.exe")
+        assert arg_path("/tmp/x.bin", None, home="C:\\Users\\u") == "C:\\Users\\u\\AppData\\Local\\Temp\\x.bin"
+        assert arg_path("~/x", None, home="C:\\Users\\u") == "C:\\Users\\u\\x"
+        assert arg_path("/etc/x", None, root="C:\\Git") == "C:\\Git\\etc\\x"
+    finally:
+        shutil.rmtree(sd, ignore_errors=True)  # own temp dir only
+    assert copy_store_match(git_cp, 'cp "C:\\U\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Login Data" x')
+    assert not copy_store_match(git_cp, "cp a.txt b.txt")
+    assert scripted(["C:\\Windows\\System32\\wbem\\WmiPrvSE.exe"]) and not scripted(["C:\\Windows\\explorer.exe"])
     # live: moved by malware -> freeze requested; Explorer -> only warn
     frozen = []
     globals()["freeze"], real_freeze = (lambda pid: frozen.append(pid) or "EINGEFROREN"), freeze
+    globals()["same_program"], real_same = (lambda pid, exe: True), same_program  # fake PIDs below
     blocked = []
     globals()["block_internet"], real_block = (lambda exe: blocked.append(exe) or True), block_internet
     try:
@@ -5264,7 +7286,7 @@ def selftest():
                                  '<Data Name="Destination">C:\\Temp\\evil.exe -x</Data>')
         w._process(wmi, live=True)
         assert "WMI" in w.q.get()["what"]
-        # real password store: unsigned -> freeze; script program -> only warn; never twice
+        # real password store: unsigned -> freeze; script program -> freeze too; never twice
         w.stores = [("c:\\u\\chrome\\default\\login data", "Chrome")]
         rd = xml.replace("C:\\Users\\x\\AppData\\Roaming\\Electrum\\wallets\\default_wallet",
                          "C:\\U\\Chrome\\Default\\Login Data")
@@ -5275,9 +7297,68 @@ def selftest():
         n = len(frozen)
         w._process(rd.replace("0x80", "0x81").replace("C:\\Temp\\evil.exe", "C:\\x\\node.exe"), live=True)
         e4 = w.q.get()
-        assert not e4["frozen"] and "NICHT eingefroren" in e4["what"] and len(frozen) == n and w.q.empty()
+        assert e4["frozen"] and "echte Passwoerter" in e4["what"] and frozen[-1] == 0x81 and len(frozen) == n + 1 and w.q.empty()
+        n = len(frozen)
         w._process(rd.replace("<EventID>4663", "<EventID>4656").replace("0x80", "0x82"), live=True)
         assert w.q.empty()
+        # G58-1: read through a hardlink (other path, same file ID) is a store read too
+        hd = tempfile.mkdtemp()
+        real, link = os.path.join(hd, "Login Data"), os.path.join(hd, "innocent.db")
+        open(real, "w").close()
+        os.link(real, link)
+        w.store_ids = {file_ident(real)[0]: "Chrome"}
+        w._process(rd.replace("0x80", "0x9d").replace("C:\\U\\Chrome\\Default\\Login Data", link), live=True)
+        assert "echte Passwoerter" in w.q.get(timeout=5)["what"] and frozen[-1] == 0x9D, link
+        w.store_ids = {}
+        # G49-1: unsigned helper in Program Files whose starter is unknown (already gone): reported, not waved through
+        w._process(rd.replace("0x80", "0x86").replace("C:\\Temp\\evil.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe"), live=True)
+        assert "echte Passwoerter" in w.q.get()["what"] and w.q.empty()
+        # B52-1: a 10 min old start event of an earlier cat under this PID (clean starter) must not wave it through
+        stale_at = datetime.datetime(2026, 12, 1, 21, 58, 16, tzinfo=datetime.timezone.utc).timestamp() - 600
+        w.parents[0x8A] = (4, "C:\\Windows\\explorer.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe", stale_at)
+        w._process(rd.replace("0x80", "0x8a").replace("C:\\Temp\\evil.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe"), live=True)
+        assert "echte Passwoerter" in (w.q.get(timeout=5) if not w.q.empty() else {"what": "durchgewunken"})["what"] and w.q.empty()
+        # ... and when Sysmon knows its starters: the forked shell in between ended too, the live one above is stopped
+        top = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=subprocess.CREATE_NO_WINDOW)
+        globals()["same_program"] = lambda pid, exe: pid == top.pid  # only the top starter still runs
+        try:
+            git_bash, cat, now = "C:\\Program Files\\Git\\usr\\bin\\bash.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe", time.time()
+            w.parents.update({0x87: (0x7FFFFF0, git_bash, cat, now), 0x7FFFFF0: (top.pid, sys.executable, git_bash, now)})
+            w._process(rd.replace("0x80", "0x87").replace("C:\\Temp\\evil.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe"), live=True)
+            assert frozen[-1] == top.pid and w.q.get()["frozen"] and w.q.empty(), frozen[-3:]
+            # G50-1: Sysmon parent "-" (already ended) must never become a freeze target, even if its PID lives
+            top.kill()
+            top = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=subprocess.CREATE_NO_WINDOW)
+            start = sm.format(id=1, d='<Data Name="ProcessId">134217704</Data><Data Name="Image">' + cat + '</Data>'
+                                       '<Data Name="ParentProcessId">' + str(top.pid) + '</Data><Data Name="ParentImage">-</Data>'
+                                       '<Data Name="CommandLine">cat x</Data>')
+            # G51-2: "-" although the parent still runs (older than the child): Windows names it
+            w._process(start, live=True)
+            assert os.path.normcase(w.parents[0x7FFFFE8][1]) == os.path.normcase(sys.executable), w.parents.get(0x7FFFFE8)
+            # the child started long before this process existed: its PID was taken over later, no target
+            w._process(start.replace("</EventID>", '</EventID><TimeCreated SystemTime="2000-01-01T00:00:00.000Z"/>'), live=True)
+            assert w.parents[0x7FFFFE8][1] == "", w.parents.get(0x7FFFFE8)  # huge PID: no real process
+            globals()["same_program"] = lambda pid, exe: pid != 0x7FFFFE8  # cat ended, its parent's PID now owned by top
+            n2 = len(frozen)
+            w._process(rd.replace("0x80", "0x7ffffe8").replace("C:\\Temp\\evil.exe", "C:\\Program Files\\Git\\usr\\bin\\cat.exe"), live=True)
+            assert top.pid not in frozen[n2:], frozen[n2:]
+            # same program, but its start event is 10 min older than the read: an earlier run, not this reader
+            read_at = datetime.datetime(2026, 12, 1, 21, 58, 16, tzinfo=datetime.timezone.utc).timestamp()  # time in rd
+            w.parents[0x7FFFFE0] = (top.pid, sys.executable, cat, read_at - 600)
+            globals()["same_program"] = lambda pid, exe: pid != 0x7FFFFE0
+            w._process(rd.replace("0x80", "0x7ffffe0").replace("C:\\Temp\\evil.exe", cat), live=True)
+            assert top.pid not in frozen[n2:] and 0x7FFFFE0 in w.gone, frozen[n2:]
+            # G51-1: the thief got a PID whose earlier owner (another program) was started by a running process
+            w.parents[0x7FFFFE4] = (top.pid, sys.executable, "C:\\x\\other.exe", time.time())
+            globals()["same_program"] = lambda pid, exe: pid != 0x7FFFFE4
+            w._process(rd.replace("0x80", "0x7ffffe4").replace("C:\\Temp\\evil.exe", cat), live=True)
+            assert top.pid not in frozen[n2:], frozen[n2:]
+            while not w.q.empty():
+                w.q.get()
+        finally:
+            globals()["same_program"] = lambda pid, exe: True
+            top.kill()
+        n = len(frozen)
         # Windows app in SystemApps and Fishstrap at the Roblox cookie: allowed, log only
         w._process(rd.replace("0x80", "0x83").replace("C:\\Temp", "C:\\Windows\\SystemApps\\X"), live=True)
         fish = os.path.join(os.environ.get("LOCALAPPDATA", "C:\\L"), "Fishstrap", "Fishstrap.exe")
@@ -5312,6 +7393,7 @@ def selftest():
         assert w.q.empty()
     finally:
         globals()["freeze"] = real_freeze
+        globals()["same_program"] = real_same
         globals()["block_internet"] = real_block
     assert blocked[0] == "C:\\Temp\\evil.exe" and "C:\\Windows\\explorer.exe" not in blocked
     assert FW_BLOCKED[0x1a2c] == "C:\\Temp\\evil.exe"
@@ -5372,11 +7454,43 @@ def selftest():
     assert clipper_swap(btc1, btc2, 5, user_input=False) == "Bitcoin" and clipper_swap(btc1, btc2, 90, False) is None
     assert clipper_swap(btc1, eth, 0.05) is None and clipper_swap("text", btc2, 0.05) is None
     assert clipper_swap("DE89370400440532013000", "DE44500105175407324931", 0.1) == "IBAN"
+    assert first_place("file:_C:\\a b.exe; regkey:_HKLM\\x; service:_y") == "C:\\a b.exe\n... weitere Stellen im Protokoll"
+    assert len(defender_places("file:_C:\\a.exe; CmdLine:_cmd /c x; amsi:_y")) == 3
+    assert flush_session("BaitGuard-gibt-es-nicht") == 4201  # no such session: error code, no crash
+    assert first_place('CmdLine:_cmd /c "x; file:_evil"') == 'cmd /c "x; file:_evil"'  # free text first: not cut
+    assert first_place("CmdLine:_" + "a" * 201) == "a" * 200 + "\n... weitere Stellen im Protokoll"
+    assert first_place("file:_C:\\a.exe; runkey:_HKLM\\x; webfile:_y") == "C:\\a.exe\n... weitere Stellen im Protokoll"
+    assert first_place("file:_C:\\Rechnung; evil.exe") == "C:\\Rechnung; evil.exe"  # file name cannot hide itself
+    assert first_place("C:\\x.exe") == first_place("file:_C:\\x.exe") == "C:\\x.exe" and first_place("?") == "?"
     # autostart watchdog
     assert new_entries({"a": "x", "b": "y"}, {"a": "x", "b": "z", "c": "q"}) == {"b": "z", "c": "q"}
     assert command_target('"C:\\Program Files\\A B\\x.exe" --min') == "C:\\Program Files\\A B\\x.exe"
     assert command_target("C:\\Program Files\\A B\\svc.exe -k net") == "C:\\Program Files\\A B\\svc.exe"
     assert command_target("\\??\\C:\\Windows\\x.sys") == "C:\\Windows\\x.sys"
+    # Store apps: name from the protected package folder; helper node.exe of the app itself may read the browser
+    _pk = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0"
+    _node = _pk + "\\app\\resources\\cua_node\\bin\\node.exe"
+    assert package_dir(_node) == _pk.lower() and package_dir("C:\\Program Files\\WindowsApps\\x.exe") == ""
+    assert app_name(_node) == "OpenAI Codex"
+    assert app_name("C:\\Program Files\\WindowsApps\\B9ECED6F.ArmouryCrate_6.7.6.0_x64__qmba6cd70vzyy\\a.exe") == "ArmouryCrate"
+    assert own_app_helper(_node, [_node, _pk + "\\app\\x.js"], ["C:\\Users\\x\\evil.exe", _pk + "\\app\\ChatGPT.exe"])
+    assert not own_app_helper(_node, [_node], ["C:\\Users\\x\\evil.exe", "C:\\Windows\\explorer.exe"])  # thief starts it
+    assert not own_app_helper(_node, [_node, "C:\\Users\\x\\steal.js"], [_pk + "\\app\\ChatGPT.exe"])  # own script
+    assert not own_app_helper(_node, [_node, "-e", "x"], [_pk + "\\app\\ChatGPT.exe"])
+    _ok = [_pk + "\\app\\ChatGPT.exe"]  # A46-1: loader/preload/debugger in both forms
+    assert not own_app_helper(_node, [_node, _pk + "\\app\\x.js", "--require=C:/e.js"], _ok)  # from NODE_OPTIONS
+    for _o in (["--env-file-if-exists=C:\\evil.env"], ["--some-new-loader=C:/evil.mjs"], ["--x=file:///C:/e.mjs"], ["--x=data:text/javascript,1"], ["--x=..\\..\\e.js"], ["--x=sub\\..\\..\\..\\e.js"]):
+        assert not own_app_helper(_node, [_node] + _o + [_pk + "\\app\\x.js"], _ok, _pk + "\\app"), _o
+    assert own_app_helper(_node, [_node, "--max-old-space-size=4096", "--x=" + _pk + "\\app\\cfg.json", _pk + "\\app\\x.js"], _ok)
+    for _o in (["--experimental-loader=file:///C:/evil.mjs"], ["--loader", "x"], ["--import=C:/e.mjs"], ["--inspect=9229"], ["--inspect-brk"], ["--env-file=C:/e"]):
+        assert not own_app_helper(_node, [_node] + _o + [_pk + "\\app\\x.js"], _ok), _o
+    assert not own_app_helper(_node, [_node, "./server.mjs"], [_pk + "\\app\\ChatGPT.exe"], "C:\\Users\\x\\proj")
+    assert own_app_helper(_node, [_node, "./s.mjs"], [_pk + "\\app\\ChatGPT.exe"], _pk + "\\app")
+    assert not own_app_helper(_node, [_node], [_pk + "\\app\\resources\\cua_node\\bin\\node.exe"])  # only script hosts above
+    assert not own_app_helper("C:\\Program Files\\nodejs\\node.exe", [], ["C:\\Program Files\\nodejs\\x.exe"])
+    assert not own_app_helper(_node, [_node], ["C:\\Program Files\\WindowsApps\\Other_1_x64__a\\o.exe"])
+    # autostart alert shows only this name: a long -EncodedCommand must not end up in the window
+    assert os.path.basename(command_target("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -EncodedCommand JABlAG4A")) == "powershell.exe"
     _sp = os.path.join(os.environ.get("TEMP", "."), "bg test ordner")
     os.makedirs(_sp, exist_ok=True)
     _f = os.path.join(_sp, "treiberOhneEndung")
@@ -5448,6 +7562,7 @@ def selftest():
     if py_signed:
         signed_app = os.path.join(d, "app.exe")
         shutil.copy(sys.executable, signed_app)
+        _ORIG[(signed_app.lower(), os.path.getmtime(signed_app))] = "app.exe"  # stand-in for a signed non-script app
         assert classify(signed_app, 6700, 1) == "signed" and trusted_target(signed_app)
     os.rmdir(j)
     shutil.rmtree(d)
@@ -5473,6 +7588,9 @@ def selftest():
     assert got == want, got
     assert ("app\\discord\\Local Storage\\leveldb", "Discord") in {
         (os.path.relpath(p, d), n) for p, _, n in real_stores(app, loc, set(), [pf])}
+    os.makedirs(os.path.join(pf, "Microsoft", "EdgeCore", "158.0.1"))
+    open(os.path.join(pf, "Microsoft", "EdgeCore", "158.0.1", "msedge.exe"), "w").close()
+    assert (files[5], "Edge") in {(os.path.relpath(p, d), n) for p, _, n in real_stores(app, loc, set(), [pf])}
     shutil.rmtree(d)
     assert updater_mode(PROGRAM_DIR) is None and updater_mode("C:\\evil") is None
     assert install_dir("D:\\Tools\\BaitGuard") == "D:\\Tools\\BaitGuard"
@@ -5486,7 +7604,9 @@ def selftest():
 
 
 if __name__ == "__main__":
-    if "--selftest" in sys.argv:
+    if "--watch-service" in sys.argv:
+        run_watch_service()  # started by the service manager as SYSTEM
+    elif "--selftest" in sys.argv:
         selftest()
     elif not is_admin():
         if getattr(sys, "frozen", False):
@@ -5497,7 +7617,19 @@ if __name__ == "__main__":
         ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)
     elif "--uninstall" in sys.argv:
         # stop the running instance first, otherwise it freezes the uninstaller and places baits again
-        set_autostart(False)
+        try:
+            remove_own_sysmon()
+        except Exception as e:
+            log(f"Sysmon-Regeln nicht aktualisiert: {e!r}")
+        try:
+            mark_clean_exit("uninstall")  # the watch service only stops when this is announced
+            stop_watch_service(delete=True)  # first: it would restart BaitGuard during the clean-up
+        except Exception as e:
+            log(f"Waechter-Dienst nicht eingerichtet: {e!r}")
+        try:
+            set_autostart(False)
+        except Exception as e:  # uninstall_baits tries again; never skip the clean-up
+            log(f"Autostart entfernen fehlgeschlagen: {e}")
         import psutil
         for proc in psutil.process_iter(["name", "pid"]):
             if (proc.info["name"] or "").lower() == "baitguard.exe" and proc.info["pid"] != os.getpid():

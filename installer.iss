@@ -25,7 +25,9 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\BaitGuard.exe
 SetupIconFile=assets\baitguard.ico
 LicenseFile=LICENSE
-CloseApplications=no
+; files still locked after PrepareToInstall (e.g. a manual /VERYSILENT over the running app): Restart Manager closes the holder
+CloseApplications=force
+RestartApplications=no
 ShowLanguageDialog=no
 
 [Languages]
@@ -44,6 +46,10 @@ Name: "sysmon"; Description: "{cm:SysmonTask}"
 [UninstallDelete]
 ; downloaded Sysmon files (the running service lives in C:\Windows and stays)
 Type: filesandordirs; Name: "{app}\sysmon"
+; leftovers written at runtime (the folder is BaitGuard-only: Program Files\BaitGuard or X:\BaitGuard)
+Type: filesandordirs; Name: "{app}"
+; window profile (WebView2 runs as the user, so it lives in the user profile)
+Type: filesandordirs; Name: "{localappdata}\BaitGuardUI"
 
 [Registry]
 ; BaitGuard reads its folder here (HKLM: only admins can redirect it)
@@ -51,7 +57,7 @@ Root: HKLM; Subkey: "Software\BaitGuard"; ValueType: string; ValueName: "Install
 
 [CustomMessages]
 SysmonTask=Download and install Microsoft Sysmon (recommended, extends protection; accepts the Sysinternals license)
-BadDir=Please choose a folder named "BaitGuard" on a local drive (for example D:\Programs\BaitGuard).%nBaitGuard runs with administrator rights, so its folder is locked down and removed on uninstall.
+BadDir=Please install into the suggested Program Files folder, or into a folder named "BaitGuard" directly on a drive (for example D:\BaitGuard).%nBaitGuard runs with administrator rights, so its folder is locked down and removed on uninstall.
 
 [Icons]
 Name: "{autoprograms}\BaitGuard"; Filename: "{app}\BaitGuard.exe"; Parameters: "--show"
@@ -59,19 +65,33 @@ Name: "{autoprograms}\BaitGuard"; Filename: "{app}\BaitGuard.exe"; Parameters: "
 [Run]
 ; BaitGuard sets up baits, monitoring and autostart itself on first start
 ; runascurrentuser: setup already runs as admin (otherwise error 740), --show: open the main window right away
-Filename: "{app}\BaitGuard.exe"; Parameters: "--show"; Flags: nowait postinstall runascurrentuser; Description: "{cm:LaunchProgram,BaitGuard}"
+Filename: "{app}\BaitGuard.exe"; Parameters: "--show"; Flags: nowait postinstall runascurrentuser skipifsilent; Description: "{cm:LaunchProgram,BaitGuard}"
 
 [Code]
 // Stop the running BaitGuard cleanly, otherwise its files are locked (taskkill lives in System32:
 // BaitGuard does not take it for an attack). clean_exit = no "was killed" alarm.
+var Stopped, Done: Boolean;  // old BaitGuard stopped / new version installed
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var R: Integer;
+var R, I: Integer;
 begin
-  SaveStringToFile(ExpandConstant('{commonappdata}\BaitGuard\clean_exit'), '', False);
+  Stopped := True;
+  // the watch service would restart BaitGuard at once and lock its files
+  // clean_exit first: from 1.0.21 the watch service only stops when this is announced
+  SaveStringToFile(ExpandConstant('{commonappdata}\BaitGuard\clean_exit'), 'setup', False);
+  Sleep(1000); // the service accepts "stop" only after it has seen clean_exit
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop BaitGuardWatch', '', SW_HIDE, ewWaitUntilTerminated, R);
+  Sleep(1500);
   // otherwise the task restarts the old version every minute while the files are being copied
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/change /tn BaitGuard /disable', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn BaitGuard', '', SW_HIDE, ewWaitUntilTerminated, R);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BaitGuard.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+  // taskkill returns before the process is gone: retry and wait (max ~10 s) so the files are free
+  for I := 1 to 20 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BaitGuard.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+    if R = 128 then Break;  // 128 = no such process
+    Sleep(500);
+  end;
   Result := '';
 end;
 
@@ -99,8 +119,10 @@ begin
   if CurPageID = wpSelectDir then
   begin
     D := RemoveBackslash(WizardDirValue);
-    // only X:\...\BaitGuard: never a drive root, a network path or a foreign folder (gets locked down/deleted)
-    if (Length(D) < 4) or (Copy(D, 2, 2) <> ':\') or (CompareText(ExtractFileName(D), 'BaitGuard') <> 0) then
+    // only Program Files\BaitGuard or X:\BaitGuard: under a folder users can write to, malware could rename
+    // the locked folder and plant its own BaitGuard.exe, which the task then starts with admin rights
+    if not ((CompareText(D, ExpandConstant('{autopf}\BaitGuard')) = 0) or
+            ((Length(D) = 12) and (Copy(D, 2, 2) = ':\') and (CompareText(Copy(D, 4, 9), 'BaitGuard') = 0))) then
     begin
       MsgBox(CustomMessage('BadDir'), mbError, MB_OK);
       Result := False;
@@ -114,6 +136,7 @@ begin
   // even if "Start BaitGuard" is unchecked: autostart back on (new install: the task does not exist yet)
   if CurStep = ssPostInstall then
   begin
+    Done := True;
     // Lock down the folder: only admins/SYSTEM write, users read and run (like Program Files).
     // Otherwise malware without admin rights could swap BaitGuard.exe, which starts with admin rights.
     Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{app}') + '" /setowner *S-1-5-32-544 /T /C /Q', '', SW_HIDE, ewWaitUntilTerminated, R);
@@ -131,7 +154,7 @@ begin
       except
         Log('Sysmon download failed: ' + GetExceptionMessage);  // offline: BaitGuard also runs without it
       end;
-      Exec(ExpandConstant('{sys}\WindowsPowerShell1.0\powershell.exe'),
+      Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
         '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\sysmon\install-sysmon.ps1') +
         '" -Dir "' + ExpandConstant('{app}\sysmon') + '"', '', SW_HIDE, ewWaitUntilTerminated, R);
     end;
@@ -139,6 +162,20 @@ begin
     // then only has to show the ready window instead of waiting 5-10 s for a cold start
     if not Exec(ExpandConstant('{sys}\schtasks.exe'), '/run /tn BaitGuard', '', SW_HIDE, ewWaitUntilTerminated, R) or (R <> 0) then
       Exec(ExpandConstant('{app}\BaitGuard.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, R);
+    // the watch service was stopped in PrepareToInstall: start it now, not only when BaitGuard gets to it
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start BaitGuardWatch', '', SW_HIDE, ewWaitUntilTerminated, R);
+  end;
+end;
+
+// Setup cancelled or failed after the old version was stopped: never leave the PC without protection
+procedure DeinitializeSetup();
+var R: Integer;
+begin
+  if Stopped and not Done then
+  begin
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/change /tn BaitGuard /enable', '', SW_HIDE, ewWaitUntilTerminated, R);
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/run /tn BaitGuard', '', SW_HIDE, ewWaitUntilTerminated, R);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start BaitGuardWatch', '', SW_HIDE, ewWaitUntilTerminated, R);
   end;
 end;
 
