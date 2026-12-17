@@ -7,6 +7,10 @@
 
 **Bait-file antivirus for Windows.** BaitGuard plants fake password lists, crypto wallets, browser profiles and bank statements. No normal program ever opens them. The moment one does, BaitGuard **freezes it instantly** and asks you what to do. It catches info-stealers and ransomware, and it stays silent while you open apps and play games.
 
+**[Download the latest setup](../../releases/latest)** · free · Windows 10/11 · no account · If BaitGuard is useful to you, a ⭐ helps others find it.
+
+<img src="docs/demo-en.gif" alt="15-second demo: a fake cheat reads a bait file and BaitGuard freezes it" width="270">
+
 ![Dashboard](docs/dashboard-en.png)
 
 | Settings | Alert |
